@@ -81,8 +81,8 @@ PY
 
 # Aktualizuje czysty checkout, migruje bazę i sprawdza działanie usług.
 deploy() {
-  if (( EUID == 0 )); then
-    echo "Uruchom skrypt jako właściciel repozytorium z dostępem do sudo." >&2
+  if [[ "$(id -un)" != admin ]]; then
+    echo "Uruchom skrypt z konta admin, bez sudo przed bash." >&2
     exit 1
   fi
   cd "$repo"

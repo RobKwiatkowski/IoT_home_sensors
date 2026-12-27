@@ -22,21 +22,23 @@ Czujniki → `main.py` → SQLite (`temperature.db`) → FastAPI (`api.py`) → 
 ## Instalacja na Raspberry Pi
 
 Kod działa z checkoutu Git w `/opt/IoT_home_sensors`. Rejestrator i API działają
-jako użytkownik systemowy `iot-sensors`. Dostęp do I²C dostaje rejestrator przez
-grupę `i2c`. Włącz I²C przed uruchomieniem usług.
+na istniejącym koncie `admin`. Poniższe polecenia wykonaj z tego konta.
+Systemd zapewnia rejestratorowi dostęp do grupy `i2c`. Włącz I²C przed
+uruchomieniem usług.
 
 ```bash
 sudo apt install git python3-smbus python3-fastapi python3-uvicorn
-sudo adduser --system --group --no-create-home iot-sensors
 sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 /opt/IoT_home_sensors
 git clone <URL_REPOZYTORIUM> /opt/IoT_home_sensors
 cd /opt/IoT_home_sensors
-sudo install -d -o iot-sensors -g iot-sensors -m 0750 /var/lib/iot-sensors
+sudo install -d -o admin -g "$(id -gn admin)" -m 0750 /var/lib/iot-sensors
 ```
 
 W poleceniu `git clone` zastąp `<URL_REPOZYTORIUM>` adresem swojego repozytorium.
 Domyślna baza to `/var/lib/iot-sensors/temperature.db`. Przy nowej instalacji
-utwórz ją poleceniem `sudo -u iot-sensors /usr/bin/python3 schema.py`.
+utwórz ją poleceniem `/usr/bin/python3 schema.py`. Obie jednostki mają
+`StateDirectory=iot-sensors`, więc systemd zarządza katalogiem danych
+podczas uruchamiania usług.
 
 ### Przeniesienie istniejącej bazy
 
@@ -46,9 +48,8 @@ zakładają, że stara baza znajduje się w `/home/admin/temperature`.
 
 ```bash
 sudo systemctl stop temperature.service temperature-api.service
-sudo /usr/bin/python3 schema.py --import-from /home/admin/temperature/temperature.db
-sudo chown iot-sensors:iot-sensors /var/lib/iot-sensors/temperature.db
-sudo -u iot-sensors /usr/bin/python3 schema.py --existing
+/usr/bin/python3 schema.py --import-from /home/admin/temperature/temperature.db
+/usr/bin/python3 schema.py --existing
 ```
 
 Import używa mechanizmu backupu SQLite. Zachowuje pomiary, także zatwierdzone
@@ -68,21 +69,27 @@ curl -fsS http://127.0.0.1:8000/station/summary
 Dashboard otworzysz pod `http://pizerow.local:8000/` lub adresem IP Raspberry
 na porcie 8000. API jest przeznaczone do zaufanej sieci lokalnej.
 
+Jeśli jednostki były wcześniej uruchamiane z innego konta, zatrzymaj obie
+usługi przed wymianą plików jednostek. Po `daemon-reload` uruchom je ponownie.
+Systemd dostosuje własność domyślnego katalogu `/var/lib/iot-sensors` przy
+starcie. Przy własnej ścieżce bazy nadaj kontu `admin` dostęp do danych
+przed uruchomieniem usług.
+
 ### Własna lokalizacja bazy
 
 Aby zmienić ścieżkę, wpisz w `/etc/iot-sensors.env` na przykład
 `IOT_DB_PATH=/srv/iot-data/temperature.db`. Zastosują ją obie usługi oraz
 backup i migracja wykonywane przez `upgrade.sh`. Wskaż ścieżkę bezwzględną
-poza checkoutem i zapewnij użytkownikowi `iot-sensors` zapis do katalogu
+poza checkoutem i zapewnij użytkownikowi `admin` zapis do katalogu
 i pliku bazy. Przy ręcznym uruchamianiu `schema.py` przekaż tę samą
-zmienną, np. `sudo -u iot-sensors env IOT_DB_PATH=/srv/iot-data/temperature.db /usr/bin/python3 schema.py --existing`.
+zmienną, np. `IOT_DB_PATH=/srv/iot-data/temperature.db /usr/bin/python3 schema.py --existing`.
 Przy pierwszym tworzeniu bazy pomiń `--existing`. Przy imporcie użyj
-`--import-from` i zmień właściciela pliku w wybranej lokalizacji.
+`--import-from`.
 
 ## Aktualizacja w miejscu
 
-Po zainstalowaniu nowych jednostek uruchamiaj aktualizację jako właściciel
-repozytorium z dostępem do `sudo`. Checkout powinien być czysty, gałąź powinna
+Po zainstalowaniu nowych jednostek uruchamiaj aktualizację z konta `admin`,
+które jest właścicielem checkoutu i ma dostęp do `sudo`. Checkout powinien być czysty, gałąź powinna
 śledzić zdalną gałąź, a obie usługi powinny działać.
 
 ```bash
