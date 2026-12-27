@@ -1,0 +1,19 @@
+[Unit]
+Description=IoT home sensors API and dashboard
+After=network.target
+
+[Service]
+Type=exec
+User=iot-sensors
+WorkingDirectory=/opt/IoT_home_sensors
+EnvironmentFile=-/etc/iot-sensors.env
+StateDirectory=iot-sensors
+StateDirectoryMode=0750
+UMask=0027
+ExecStart=/usr/bin/python3 -m uvicorn api:app --host 0.0.0.0 --port 8000 --workers 1
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

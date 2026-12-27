@@ -1,0 +1,19 @@
+[Unit]
+Description=IoT home sensors recorder
+
+[Service]
+Type=exec
+User=iot-sensors
+SupplementaryGroups=i2c
+WorkingDirectory=/opt/IoT_home_sensors
+EnvironmentFile=-/etc/iot-sensors.env
+StateDirectory=iot-sensors
+StateDirectoryMode=0750
+UMask=0027
+ExecStart=/usr/bin/python3 -u /opt/IoT_home_sensors/main.py
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

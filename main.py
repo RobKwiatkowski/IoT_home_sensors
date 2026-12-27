@@ -1,11 +1,15 @@
 import math
+import sqlite3
 import struct
 import time
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
+
+from config import db_path
 
 LM75A, AHT20, BMP280 = 0x48, 0x38, 0x77
 I2C_SLAVE = 0x0703
+INTERVAL = 10
 
 
 def lm_temperature(data):
@@ -59,15 +63,6 @@ def decode_bmp(data, coefficients):
     p = (1048576 - adc_p - offset / 4096) * 6250 / scale
     p += (p9*p*p / 2147483648 + p8*p / 32768 + p7) / 16
     return fine / 5120, p / 100
-
-
-import os
-import sqlite3
-from pathlib import Path
-from datetime import timezone
-
-INTERVAL = 10
-DB = Path(__file__).with_name('temperature.db')
 
 
 def read_light(light):
@@ -162,7 +157,7 @@ def run(probe=False):
                     return
                 time.sleep(2)
             raise RuntimeError("Brak kompletu pomiarów")
-        with closing(sqlite3.connect(DB.as_uri()+'?mode=rw',uri=True,timeout=10)) as db:
+        with closing(sqlite3.connect(db_path().as_uri()+'?mode=rw',uri=True,timeout=10)) as db:
             db.execute('PRAGMA foreign_keys=ON')
             while True:
                 start = time.monotonic()

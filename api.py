@@ -6,20 +6,20 @@ import sqlite3
 
 from fastapi import FastAPI, Query
 from fastapi.responses import FileResponse
-from schema import DB
+from config import APP_DIR, db_path
 
 app = FastAPI(title="pizerow", version="4.0")
 
 
 def get_connection():
     """Otwórz połączenie z bazą SQLite w trybie tylko do odczytu."""
-    return sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True, timeout=10)
+    return sqlite3.connect(db_path().as_uri() + "?mode=ro", uri=True, timeout=10)
 
 
 @app.get("/", include_in_schema=False)
 def dashboard():
     """Zwróć stronę główną stacji bez zapisywania jej w pamięci podręcznej."""
-    return FileResponse(DB.with_name("index.html"), headers={"Cache-Control":"no-store"})
+    return FileResponse(APP_DIR / "index.html", headers={"Cache-Control":"no-store"})
 
 
 
@@ -106,7 +106,7 @@ def summary():
 
 
 # Zachowaj pozostałe trasy z lokalnej instalacji v3.
-if DB.with_name("legacy_v3.py").exists():
+if (APP_DIR / "legacy_v3.py").is_file():
     from legacy_v3 import app as previous
     paths = {r.path for r in app.routes}
     app.router.routes.extend(r for r in previous.routes if r.path not in paths)

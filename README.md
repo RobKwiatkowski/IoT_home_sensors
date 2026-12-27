@@ -19,43 +19,104 @@ Czujniki → `main.py` → SQLite (`temperature.db`) → FastAPI (`api.py`) → 
    średnie minutowe i rysuje wykres na elemencie `<canvas>` z osią czasu
    w strefie `Europe/Warsaw`.
 
-## Aktualizacja działającej wersji
+## Instalacja na Raspberry Pi
 
+Kod działa z checkoutu Git w `/opt/IoT_home_sensors`. Rejestrator i API działają
+jako użytkownik systemowy `iot-sensors`. Dostęp do I²C dostaje rejestrator przez
+grupę `i2c`. Włącz I²C przed uruchomieniem usług.
 
-Zatrzymaj ręczny test BH1750. Jako admin z katalogu źródeł wykonaj:
+```bash
+sudo apt install git python3-smbus python3-fastapi python3-uvicorn
+sudo adduser --system --group --no-create-home iot-sensors
+sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 /opt/IoT_home_sensors
+git clone <URL_REPOZYTORIUM> /opt/IoT_home_sensors
+cd /opt/IoT_home_sensors
+sudo install -d -o iot-sensors -g iot-sensors -m 0750 /var/lib/iot-sensors
+```
 
-    bash upgrade.sh
+W poleceniu `git clone` zastąp `<URL_REPOZYTORIUM>` adresem swojego repozytorium.
+Domyślna baza to `/var/lib/iot-sensors/temperature.db`. Przy nowej instalacji
+utwórz ją poleceniem `sudo -u iot-sensors /usr/bin/python3 schema.py`.
 
-Skrypt zakłada dwie aktywne usługi systemd temperature i temperature-api
-na porcie 8000, ze skryptami w ~/temperature i bazą temperature.db.
-Wymaga sudo do systemctl. Zatrzymuje obie usługi, zapisuje kopię kodu i bazy
-do ~/temperature-backup-XXXXXXXX, sprawdza sześć odczytów, aktualizuje kod,
-dodaje kanał 6 i uruchamia usługi. Pozostałe trasy starego API pochodzą z
-lokalnego legacy_v3.py. Test końcowy oczekuje świeżego odczytu światła.
-W razie błędu podczas wdrożenia skrypt próbuje przywrócić kod i usługi.
-Baza zachowuje dodany kanał oraz wszystkie nowe pomiary. Migracja jest addytywna.
-Przy ręcznym powrocie do v3 zatrzymaj usługi, skopiuj z kopii api.py, main.py
-i index.html do ~/temperature i uruchom obie usługi. Nie nadpisuj działającej bazy.
+### Przeniesienie istniejącej bazy
 
-    systemctl status temperature temperature-api --no-pager
-    curl -fsS http://localhost:8000/station/summary
-    journalctl -u temperature -u temperature-api -n 40 --no-pager
+Przed włączeniem nowych usług zapisz kopię starych definicji jednostek poza
+repozytorium, a następnie zatrzymaj oba stare procesy. Poniższe polecenia
+zakładają, że stara baza znajduje się w `/home/admin/temperature`.
 
-## Nowa instalacja bez danych
+```bash
+sudo systemctl stop temperature.service temperature-api.service
+sudo /usr/bin/python3 schema.py --import-from /home/admin/temperature/temperature.db
+sudo chown iot-sensors:iot-sensors /var/lib/iot-sensors/temperature.db
+sudo -u iot-sensors /usr/bin/python3 schema.py --existing
+```
 
-Włącz I²C, zapewnij użytkownikowi dostęp do /dev/i2c-1. Zainstaluj zależności:
+Import używa mechanizmu backupu SQLite. Zachowuje pomiary, także zatwierdzone
+w pliku WAL, i odmawia nadpisania istniejącej bazy docelowej. Stara baza zostaje
+na miejscu. Po przełączeniu usług bieżące pomiary trafiają do nowej lokalizacji.
 
-    sudo apt install python3-smbus python3-fastapi python3-uvicorn
-    python3 schema.py
-    python3 main.py --probe
-    python3 -u main.py
+### Usługi systemd
 
-W drugim terminalu z tego samego katalogu:
+```bash
+sudo install -m 0644 temperature.service temperature-api.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now temperature.service temperature-api.service
+systemctl status temperature.service temperature-api.service --no-pager
+curl -fsS http://127.0.0.1:8000/station/summary
+```
 
-    python3 -m uvicorn api:app --host 0.0.0.0 --port 8000 --workers 1
+Dashboard otworzysz pod `http://pizerow.local:8000/` lub adresem IP Raspberry
+na porcie 8000. API jest przeznaczone do zaufanej sieci lokalnej.
 
-Otwórz http://pizerow.local:8000/ lub adres IP Raspberry. API jest przeznaczone
-do zaufanej sieci lokalnej. Skrypt upgrade.sh służy wyłącznie do aktualizacji v3.
+### Własna lokalizacja bazy
+
+Aby zmienić ścieżkę, wpisz w `/etc/iot-sensors.env` na przykład
+`IOT_DB_PATH=/srv/iot-data/temperature.db`. Zastosują ją obie usługi oraz
+backup i migracja wykonywane przez `upgrade.sh`. Wskaż ścieżkę bezwzględną
+poza checkoutem i zapewnij użytkownikowi `iot-sensors` zapis do katalogu
+i pliku bazy. Przy ręcznym uruchamianiu `schema.py` przekaż tę samą
+zmienną, np. `sudo -u iot-sensors env IOT_DB_PATH=/srv/iot-data/temperature.db /usr/bin/python3 schema.py --existing`.
+Przy pierwszym tworzeniu bazy pomiń `--existing`. Przy imporcie użyj
+`--import-from` i zmień właściciela pliku w wybranej lokalizacji.
+
+## Aktualizacja w miejscu
+
+Po zainstalowaniu nowych jednostek uruchamiaj aktualizację jako właściciel
+repozytorium z dostępem do `sudo`. Checkout powinien być czysty, gałąź powinna
+śledzić zdalną gałąź, a obie usługi powinny działać.
+
+```bash
+cd /opt/IoT_home_sensors
+bash upgrade.sh
+```
+
+Skrypt zatrzymuje obie usługi, tworzy sprawdzony backup SQLite w osobnym
+katalogu `/var/lib/iot-sensors/backup-*` i wykonuje `git pull --ff-only`.
+Następnie uruchamia migrację, restartuje usługi i sprawdza dashboard, API
+historii oraz świeży pomiar BH1750. Zmiany w dostarczonych plikach jednostek
+instaluj osobno przez `install` i `systemctl daemon-reload`.
+
+Jeśli któryś krok się nie powiedzie, skrypt cofa checkout do commita sprzed
+aktualizacji i uruchamia poprzedni kod z bieżącą bazą. Migracja jest wykonywana
+w transakcji i tylko uzupełnia schemat. Dzięki temu wcześniejszy kod może
+użyć tej samej bazy, a pomiary zapisane po restarcie pozostają dostępne.
+Przyszłe migracje używane z tym skryptem muszą zachować tę kompatybilność.
+Backup SQLite służy do ręcznego odzyskiwania danych. Automatyczny rollback
+dotyczy tylko wersji wdrożonych już w `/opt/IoT_home_sensors`.
+
+```bash
+journalctl -u temperature.service -u temperature-api.service -n 40 --no-pager
+```
+
+### Opcjonalne trasy z `legacy_v3.py`
+
+Dashboard i trasy opisane poniżej działają z samego repozytorium.
+Jeżeli masz lokalny `legacy_v3.py` i korzystasz z jego dodatkowych tras,
+zachowaj osobną kopię pliku. API wciąż dołącza jego trasy z pliku obok
+`api.py`, o ile ich ścieżki nie kolidują z wbudowanymi trasami. Przed
+przeniesieniem lokalnego modułu sprawdź jego odwołania do plików i ustaw
+odczyt bazy przez `config.db_path()`. Repozytorium nie zawiera implementacji
+tego modułu.
 
 ## Dane i wykresy
 

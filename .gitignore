@@ -6,3 +6,4 @@ __pycache__/
 legacy_v3.py
 *.bak
 *.zip
+/.idea/systemdUnitFileExperimental.xml
