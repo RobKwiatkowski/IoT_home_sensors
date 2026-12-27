@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stacja · pizerow</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f4;color:#142e33;font:15px system-ui;font-variant-numeric:tabular-nums}main{max-width:1060px;margin:auto;padding:5vh 20px}
+header,nav,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin-bottom:26px}header b{font-size:19px;letter-spacing:-.6px}header i{color:#00867c;margin-right:8px}#state{background:#ffedcf;color:#924712;border-radius:20px;padding:7px 13px;font-size:13px}#state.ok{background:#d2f5e5;color:#00634c}
+section,article{border-radius:20px;padding:26px}section{background:#10393f;color:white;display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:24px}h1,h2{margin:0;font-size:19px}h1,small{font-size:14px;font-weight:500;color:#b1d6d5}
+#temp{font-size:clamp(48px,7vw,78px);letter-spacing:-3px;font-weight:550;line-height:1.35}em{color:#82ebcd;font-size:28px;font-style:normal}
+.stats{display:flex;justify-content:space-between;gap:8px;border-top:1px solid #416469;padding-top:16px;margin-top:12px}.stats b{display:block;font-size:clamp(17px,2.1vw,24px);margin-top:5px}
+article{background:white;margin:18px 0;border:1px solid #dfe7e5}button{font:inherit;font-size:14px;border:0;border-radius:9px;padding:8px 13px;background:#eff4f4;color:#385459;cursor:pointer}button[aria-pressed=true]{background:#006e67;color:white}nav{gap:4px}canvas{display:block;width:100%;height:310px;touch-action:pan-y}figure{position:relative;margin:20px 0 8px}output{position:absolute;background:#10393f;color:white;padding:8px;border-radius:8px;pointer-events:none;font-size:13px}footer,.note{font-size:13px;color:#516b70}
+@media(max-width:680px){main{padding:20px 12px}section{grid-template-columns:1fr}section,article{padding:18px}canvas{height:245px}header{margin-bottom:16px}button{padding:8px 11px}}
+</style>
+<style>
+section{grid-template-columns:repeat(4,1fr);align-items:start;gap:18px 0}
+section>div{padding:0 12px;border-left:1px solid #406367}
+section>div:first-child{border:0}
+section strong{overflow-wrap:anywhere;font-size:clamp(26px,3.65vw,40px);display:block;letter-spacing:-1px;margin:6px 0}
+section em{font-size:.52em;font-style:normal;letter-spacing:0}
+section small{font-size:13px}
+#trend{color:#93efd6;font-size:13px}
+section>aside,#diff{display:flex;align-items:center;justify-content:space-around;flex-wrap:wrap;gap:10px}
+section>aside{grid-column:1/-1;border-top:1px solid #648083;padding-top:16px}
+aside b{font-size:21px;margin-left:10px}
+#diff{background:#eff4f4;padding:12px;border-radius:10px;margin:12px 0;font-size:14px}
+#diff[hidden]{display:none}
+#tabs,#legend{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px}
+#legend button{background:white;border:1px solid #dae4e4;font-size:13px;padding:6px 9px}
+#legend button[aria-pressed=false]{opacity:.5;text-decoration:line-through}
+#legend{margin:16px 0 0}
+#stats{line-height:1.9;margin-top:12px}
+output{white-space:pre-line}
+@media(max-width:800px){
+section{grid-template-columns:repeat(2,minmax(0,1fr));padding:16px 8px}
+section>div{padding:0 6px}
+section>div:nth-child(3){border:0}
+section strong{font-size:clamp(19px,6vw,32px)}
+section small,#trend{font-size:11px}
+section>aside{font-size:13px}
+aside b{font-size:17px}
+#tabs button{padding:9px 7px;font-size:13px}#legend button{font-size:12px;padding:6px}}
+</style>
+<main>
+<header><b><i>∿</i> pizerow · Stacja domowa</b><span id="state" role="status">Łączenie…</span></header>
+<section>
+<div><small>Temperatura · AHT20</small><strong><span id="v2">—</span> <em>°C</em></strong></div>
+<div><small>Wilgotność · AHT20</small><strong><span id="v3">—</span> <em>%</em></strong></div>
+<div><small>Ciśnienie · BMP280</small><strong><span id="v5">—</span> <em>hPa</em></strong><small id="trend"></small></div>
+<div><small>Oświetlenie · BH1750</small><strong><span id="v6">—</span> <em>lx</em></strong></div>
+<aside><span>Punkt rosy <b id="dew">—</b></span><span>Wilgotność bezwzględna <b id="absolute">—</b></span></aside></section>
+<article><div id="tabs"></div><div class="row"><h2 id="chart-title"></h2><nav aria-label="Zakres czasu"></nav></div>
+<div id="legend"></div>
+<figure><canvas aria-label="Historia pomiarów"></canvas><output hidden></output></figure><div id="diff"></div>
+<div class="row note"><span id="status"></span><span>Warszawa · pełne minuty</span></div>
+<div id="stats" class="note"></div></article>
+<footer><span>Raspberry Pi Zero W · UI 4.0</span><span>Odświeżanie co 30 s</span></footer>
+</main><script>
+
+/** Znajduje pierwszy element pasujący do selektora CSS. */
+const $=s=>document.querySelector(s), canvas=$('canvas'), tip=$('output'), ctx=canvas.getContext('2d')
+/** Formatuje liczbę po polsku z jednym miejscem po przecinku. */
+const fmt=v=>v.toLocaleString('pl-PL',{minimumFractionDigits:1,maximumFractionDigits:1})
+const timeFormat=new Intl.DateTimeFormat('pl-PL',{timeZone:'Europe/Warsaw',hour:'2-digit',minute:'2-digit'})
+const fullFormat=new Intl.DateTimeFormat('pl-PL',{timeZone:'Europe/Warsaw',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})
+const minuteMs=60_000, hourMs=60*minuteMs
+const dayTimeFormat=new Intl.DateTimeFormat('pl-PL',{timeZone:'Europe/Warsaw',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})
+const ranges=new Map([[1,'1 h'],[6,'6 h'],[12,'12 h'],[24,'24 h'],[48,'2 dni'],[168,'7 dni']])
+/** Liczy centrowane średnie minutowe bez przekraczania luk w danych. */
+function windowMeans(samples,begin,end,windowMinutes){
+ // Minute means have equal weight. Never cross a missing minute.
+ const data=samples.filter(/** Wybiera próbki w żądanym przedziale. */ p=>p.t>=begin&&p.t<end)
+ const radius=Math.floor(windowMinutes/2)
+ return data.map(/** Wygładza próbkę za pomocą symetrycznych par sąsiadów. */ ({t,v},i)=>{
+  let sum=v, weight=1
+  for(let k=1;k<=radius;k++){
+   const a=data[i-k],b=data[i+k]
+   if(a?.t!==t-k*minuteMs||b?.t!==t+k*minuteMs)break
+   const w=2*k===windowMinutes ? 0.5 : 1
+   sum+=w*(a.v+b.v)
+   weight+=2*w
+  }
+  return {t,v:sum/weight}
+ })
+}
+const groups=[[2,1,4],[3],[5],[6]],unit=['°C','%','hPa','lx'],names=['','LM75A','AHT20','AHT20','BMP280','BMP280','BH1750']
+const colors=['','#c65d13','#008475','#2567bb','#6252bd','#6252bd','#aa6500']
+const cache={},hidden=new Set()
+let mode=0,hours=24,current=[],online=false,reading=false
+/** Zwraca widoczne kanały bieżącej zakładki. */
+const active=()=>groups[mode].filter(/** Pomija kanały wyłączone w legendzie. */ i=>!hidden.has(i))
+/** Sprawdza świeżość odczytu z tolerancją 5 s na różnicę zegarów. */
+const fresh=r=>r&&Date.now()-Date.parse(r[0])<90000&&Date.now()-Date.parse(r[0])>=-5000
+let summary={}
+/** Odświeża bieżące odczyty, status stacji i porównanie temperatur. */
+function cards(){
+ const good=online&&current.length===6&&current.every(fresh)
+ $('#state').className=good?'ok':''
+ $('#state').textContent=!online?'Brak połączenia':good?'● Pomiary aktualne  ·  '+fullFormat.format(Date.parse(current[1][0])):'Brak świeżych danych'
+ /** Sprawdza, czy odczyt kanału jest świeży i stacja jest online. */
+ const valid=i=>online&&fresh(current[i-1])
+ for(const i of [2,3,5,6]){
+  $('#v'+i).textContent=valid(i)?fmt(current[i-1][1]):'—'
+ }
+ for(const [key,u] of [['dew','°C'],['absolute','g/m³']]){
+  $('#'+key).textContent=valid(2)&&valid(3)&&summary[key]!=null?fmt(summary[key])+' '+u:'—'
+ }
+ const rate=summary.slope==null?null:Number(summary.slope.toFixed(1))||0
+ $('#trend').textContent=valid(5)&&rate!==null?
+   (rate>0?'↗ +':rate<0?'↘ ':'→ ')+fmt(rate)+' hPa/h · śr. z 6 h':'Trend 6 h · brak danych'
+ $('#diff').replaceChildren()
+ const title=document.createElement('b')
+ title.textContent='Różnice względem AHT20'
+ $('#diff').append(title)
+ for(const i of [1,4]){
+  const el=document.createElement('span'),r=current[i-1]
+  el.style.color=colors[i]
+  el.textContent=names[i]+' '+(valid(i)?fmt(r[1])+' °C':'—')
+  if(valid(i)&&valid(2)&&current[1][0]===r[0]){
+   const delta=r[1]-current[1][1]
+   el.textContent+=' ('+(delta>=0?'+':'')+delta.toFixed(2).replace('.',',')+' °C)'
+  }
+  $('#diff').append(el)
+ }
+}
+/** Dobiera wzór kreskowania dla linii danego kanału. */
+function dash(i){return i===1?[8,5]:i===4?[3,4]:[]}
+/** Buduje przyciski zakładek, zakresu czasu i legendy wykresu. */
+function controls(){
+ for(const [sel,items,val,fn] of [
+  ['#tabs',['Temperatura','Wilgotność','Ciśnienie','Oświetlenie'].entries(),mode,/** Przełącza zakładkę. */ k=>mode=k],
+  ['nav',ranges,hours,/** Ustawia zakres wykresu w godzinach. */ k=>hours=k],
+  ['#legend',groups[mode].map(/** Dobiera nazwę czujnika do numeru kanału. */ i=>[i,names[i]]),null,/** Przełącza widoczność serii, zachowując co najmniej jedną. */ k=>{if(hidden.has(k))hidden.delete(k);else if(active().length>1)hidden.add(k)}]
+ ]){
+  $(sel).replaceChildren()
+  for(const [k,label] of items){
+   const b=document.createElement('button')
+   b.textContent=label
+   if(val===null){
+    const sw=document.createElement('canvas')
+    sw.width=28;sw.height=10;sw.style.cssText='display:inline-block;width:28px;height:10px;margin-right:5px'
+    const pen=sw.getContext('2d')
+    pen.strokeStyle=colors[k];pen.lineWidth=k===2?3:2;pen.setLineDash(dash(k))
+    pen.beginPath();pen.moveTo(0,5);pen.lineTo(28,5);pen.stroke()
+    b.prepend(sw)
+   }
+   if(val===null)b.style.color=colors[k]
+   b.setAttribute('aria-pressed',val===null?!hidden.has(k):k===val)
+   /** Stosuje wybór i odświeża przyciski oraz historię. */
+   b.onclick=()=>{fn(k);controls();historyUpdate()}
+   $(sel).append(b)
+  }
+ }
+}
+/** Rysuje wykres z pamięci podręcznej i aktualizuje statystyki. */
+function render(){
+ const end=Math.floor(Date.now()/minuteMs)*minuteMs,begin=end-hours*hourMs
+ const ids=active(),win=hours===168?30:hours>=24?5:1
+ $("#diff").hidden=mode!==0
+ $('#chart-title').textContent=(win>1?'Średnia centrowana · '+win+' min':'Średnie minutowe')+' · '+unit[mode]
+ const series=ids.map(/** Wygładza historię danego kanału. */ i=>windowMeans(cache[i]?.rows||[],begin,end,win))
+ const stats=[]
+ let lo=Infinity,hi=-Infinity
+ /** Liczy statystyki kanału i uwzględnia jego serię w skali wykresu. */
+ ids.forEach((i,j)=>{
+  let min=Infinity,max=-Infinity,sum=0,n=0
+  for(const p of cache[i]?.rows||[])if(p.t>=begin&&p.t<end){
+   min=Math.min(min,p.lo);max=Math.max(max,p.hi);sum+=p.v*p.n;n+=p.n
+  }
+  for(const p of series[j]){lo=Math.min(lo,p.v);hi=Math.max(hi,p.v)}
+  stats.push(names[i]+(n?'   ·   min '+fmt(min)+'   ·   śr. '+fmt(sum/n)+'   ·   maks. '+fmt(max)+' '+unit[mode]+'   ·   '+n.toLocaleString('pl-PL')+' pom.':' · brak danych'))
+ })
+ $('#stats').style.whiteSpace='pre-line'
+ $('#stats').textContent=stats.join('\n')
+ $('#status').textContent=ids.some(/** Sprawdza, czy pobranie danych kanału się nie powiodło. */ i=>cache[i]?.error)?'Błąd historii · ponowię próbę':ids.some(/** Sprawdza, czy trwa pobieranie danych kanału. */ i=>cache[i]?.busy)?'Pobieranie historii…':'Statystyki z surowych pomiarów'
+ const w=canvas.clientWidth,h=canvas.clientHeight,d=devicePixelRatio
+ canvas.width=w*d; canvas.height=h*d;ctx.scale(d,d)
+ tip.hidden=true; canvas.onpointermove=canvas.onpointerdown=null
+ ctx.font='12px system-ui';ctx.fillStyle='#526e73'
+ if(!isFinite(lo)){ctx.textAlign='center';ctx.fillText('Brak zakończonych minut z danymi',w/2,h/2);return}
+ const left=57,right=w-40,bottom=h-28
+ const mid=Math.round((hi+lo)*5)/10
+ const step=Math.max(.2,Math.ceil(Math.max(hi-mid,mid-lo)*5)/10)
+ /** Przelicza czas na współrzędną poziomą wykresu. */
+ const x=t=>left+(right-left)*(t-begin)/(end-begin),
+  /** Przelicza wartość na współrzędną pionową wykresu. */
+  y=v=>14+(bottom-14)*((mid-v)/step+2)/4
+ ctx.textAlign='right'
+ for(let i=-2;i<=2;i++){
+  const v=mid+i*step,py=y(v)
+  ctx.fillText(fmt(v),left-9,py+4);ctx.fillStyle='#e2ebea';ctx.fillRect(left,py,right-left,1);ctx.fillStyle='#526e73'
+ }
+ ctx.textAlign='center'
+ const axisFormat=hours>=24?dayTimeFormat:timeFormat
+ const ticks=hours>=24?(w<480?2:5):(w<480?3:6)
+ for(let i=0;i<=ticks;i++){const t=begin+(end-begin)*i/ticks;ctx.fillText(axisFormat.format(t),x(t),h-4)}
+ /** Rysuje serię kanału z przerwami w miejscach bez danych. */
+ ids.slice().reverse().forEach(id=>{
+  const j=ids.indexOf(id)
+  ctx.setLineDash(dash(id))
+  ctx.strokeStyle=ctx.fillStyle=colors[id];ctx.lineWidth=id===2?3:2;ctx.beginPath()
+  let prev
+  for(const p of series[j]){
+   if(!prev||p.t-prev.t>minuteMs){ctx.moveTo(x(p.t)-1,y(p.v));ctx.lineTo(x(p.t),y(p.v))}
+   else ctx.lineTo(x(p.t),y(p.v))
+   prev=p
+  }
+  ctx.stroke();ctx.setLineDash([])
+  if(prev){ctx.beginPath();ctx.arc(x(prev.t),y(prev.v),3,0,Math.PI*2);ctx.fill()}
+ })
+ /** Pokazuje wartości z minuty wskazanej na wykresie. */
+ canvas.onpointermove=canvas.onpointerdown=e=>{
+  const px=e.clientX-canvas.getBoundingClientRect().left
+  const t=Math.round((begin+(px-left)/(right-left)*(end-begin))/minuteMs)*minuteMs
+  const lines=[]
+  series.forEach(/** Dodaje odczyt danej serii do dymka. */ (s,j)=>{const p=s.find(/** Szuka punktu z wybranej minuty. */ p=>p.t===t);if(p)lines.push(names[ids[j]]+'  '+fmt(p.v)+' '+unit[mode])})
+  tip.hidden=!lines.length
+  tip.textContent=axisFormat.format(t)+'\n'+lines.join('\n')
+  tip.style.left=Math.max(0,Math.min(w-tip.offsetWidth,px-65))+'px'
+  tip.style.top='0'
+ }
+}
+/** Ukrywa dymek po opuszczeniu wykresu przez wskaźnik. */
+canvas.onpointerleave=()=>tip.hidden=true
+/** Pobiera JSON z API w podanym limicie czasu. */
+async function get(path,ms){
+ const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(ms)})
+ if(!r.ok)throw Error(r.status)
+ return r.json()
+}
+/** Pobiera historię kanału i uzupełnia jego pamięć podręczną. */
+async function load(i){
+ const c=cache[i]??={rows:[],hours:0,end:0}
+ const now=Math.floor(Date.now()/minuteMs)
+ if(c.busy||c.end===now&&c.hours>=hours)return
+ const full=hours>c.hours||now<c.end||now-c.end>60
+ const range=full?Math.max(hours,c.hours):1
+ c.busy=true;c.error=false
+ try{
+  const path=i===1?'/dashboard-minutes?':'/station/history?channel='+i+'&'
+  const r=await get(path+'hours='+range+'&since='+(full?0:c.end-2),90000)
+  if(full)c.hours=range
+  const cut=(r.end-c.hours*60-4)*minuteMs
+  c.rows=(full?[]:c.rows.filter(/** Zachowuje starsze dane mieszczące się w oknie historii. */ p=>p.t>=cut&&p.t<r.start*minuteMs)).concat(r.rows.map(/** Zamienia wiersz API na punkt wykresu ze statystykami. */ ([m,v,n,lo,hi])=>({t:m*minuteMs,v,n,lo,hi})))
+  c.end=r.end
+ }catch{c.error=true}
+ finally{c.busy=false;if(active().includes(i)){if(!c.error&&c.hours<hours)load(i);render()}}
+}
+/** Zleca pobranie historii widocznych kanałów i odrysowuje wykres. */
+function historyUpdate(){active().forEach(load);render()}
+/** Odświeża historię i bieżące odczyty, gdy strona jest widoczna. */
+async function update(){
+ if(document.hidden)return
+ historyUpdate()
+ if(reading)return
+ reading=true
+ try{summary=await get('/station/summary',15000);current=summary.rows;online=true}catch{online=false}
+ finally{reading=false;cards()}
+}
+window.onresize=render
+document.addEventListener('visibilitychange',update)
+controls();update();setInterval(update,30000)
+</script></html>
