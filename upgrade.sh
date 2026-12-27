@@ -7,7 +7,7 @@ units=(temperature.service temperature-api.service)
 # Uruchamia polecenie z tym samym użytkownikiem i plikiem środowiska co usługi.
 as_service() {
   sudo systemd-run --quiet --wait --pipe --collect \
-    --property=User=iot-sensors --property=UMask=0077 \
+    --property=User=admin --property=UMask=0077 \
     --property=EnvironmentFile=-/etc/iot-sensors.env \
     --property=StateDirectory=iot-sensors --property=StateDirectoryMode=0750 \
     --working-directory="$repo" "$@"

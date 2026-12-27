@@ -3,7 +3,7 @@ Description=IoT home sensors recorder
 
 [Service]
 Type=exec
-User=iot-sensors
+User=admin
 SupplementaryGroups=i2c
 WorkingDirectory=/opt/IoT_home_sensors
 EnvironmentFile=-/etc/iot-sensors.env
