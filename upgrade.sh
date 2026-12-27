@@ -79,6 +79,27 @@ else:
 PY
 }
 
+# Instaluje jednostkę OLED i restartuje ją tylko wtedy, gdy jest włączona.
+update_display() {
+  local unit=temperature-display.service
+  local target="/etc/systemd/system/$unit"
+  if [[ -L "$target" ]]; then
+    echo "Pomijam aktualizację OLED. $target jest dowiązaniem symbolicznym." >&2
+    return 0
+  fi
+  if ! sudo install -m 0644 "$unit" "$target" || ! sudo systemctl daemon-reload; then
+    echo "Instalacja jednostki OLED nie powiodła się. Sprawdź $unit." >&2
+    return 0
+  fi
+  case "$(systemctl is-enabled "$unit" 2>/dev/null)" in
+    enabled|enabled-runtime)
+      if ! sudo systemctl restart "$unit"; then
+        echo "Restart OLED nie powiódł się. Sprawdź $unit." >&2
+      fi
+      ;;
+  esac
+}
+
 # Aktualizuje czysty checkout, migruje bazę i sprawdza działanie usług.
 deploy() {
   if [[ "$(id -un)" != admin ]]; then
@@ -127,6 +148,7 @@ deploy() {
     systemctl is-active --quiet "$unit"
   done
   trap - EXIT HUP INT TERM
+  update_display
   echo "Aktualizacja zakończona. Commit: $(git rev-parse HEAD)"
 }
 

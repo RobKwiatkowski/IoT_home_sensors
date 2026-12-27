@@ -125,6 +125,49 @@ przeniesieniem lokalnego modułu sprawdź jego odwołania do plików i ustaw
 odczyt bazy przez `config.db_path()`. Repozytorium nie zawiera implementacji
 tego modułu.
 
+## Opcjonalny wyświetlacz OLED
+
+`temperature-display.service` jest domyślnie wyłączona. Wyświetlacz SSD1306
+128×64 pod adresem `0x3C` pobiera pomiary z lokalnego API. Rejestrator i API
+działają niezależnie od ekranu.
+
+```bash
+sudo apt install python3-luma.oled python3-pil fonts-dejavu-core i2c-tools
+```
+
+Na Pi Zero W dodaj poniższą linię w sekcji `[all]` pliku
+`/boot/firmware/config.txt`. Tworzy programową magistralę `/dev/i2c-3`
+dla OLED. Czujniki nadal korzystają z I²C-1.
+[Dokumentacja nakładek Raspberry Pi](https://github.com/raspberrypi/firmware/blob/master/boot/overlays/README).
+
+```ini
+dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=23,i2c_gpio_scl=24
+```
+
+Przy wyłączonym Raspberry podłącz SDA do BCM 23 (pin 16), SCL do BCM 24
+(pin 18), GND do masy, a zgodny moduł 3,3 V do zasilania 3,3 V. Po ponownym
+uruchomieniu Raspberry sprawdź, czy `sudo i2cdetect -y 3` pokazuje adres `3c`.
+
+Po udanej aktualizacji `upgrade.sh` instaluje plik jednostki i odświeża
+konfigurację systemd. To zachowuje dotychczasowe ustawienie włączenia usługi.
+Przy pierwszej instalacji możesz wykonać poniższe polecenia z katalogu
+`/opt/IoT_home_sensors`. Po aktualizacji wystarczy polecenie `enable --now`.
+
+```bash
+sudo install -m 0644 temperature-display.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now temperature-display.service
+journalctl -u temperature-display.service -n 40 --no-pager
+```
+
+Polecenie `sudo systemctl disable --now temperature-display.service`
+zatrzymuje usługę, wygasza ekran i wyłącza start po restarcie Raspberry.
+`upgrade.sh` restartuje OLED tylko wtedy, gdy jest włączony w systemd,
+po udanym sprawdzeniu głównych usług. Błąd instalacji lub restartu OLED
+nie powoduje rollbacku. Jeśli plik jednostki w `/etc/systemd/system` jest
+dowiązaniem symbolicznym, skrypt pomija aktualizację OLED, aby zachować
+lokalną konfigurację, w tym ewentualną maskę usługi.
+
 ## Dane i wykresy
 
 | Kanał | Czujnik | Pomiar | Adres I²C |

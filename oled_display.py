@@ -1,9 +1,11 @@
 """OLED 128x64, wariant B. Uruchom przez python3 oled_display.py."""
 import json
 import math
+import signal
 import time
 from datetime import datetime
 from functools import lru_cache
+from threading import Event
 from urllib.request import urlopen
 from PIL import Image, ImageDraw, ImageFont
 
@@ -63,27 +65,40 @@ def frame(temp, humidity, pressure):
 
 
 def main():
+    """Wyświetlaj pomiary i wygaszaj ekran przy zatrzymaniu usługi."""
     from luma.core.interface.serial import i2c
     from luma.oled.device import ssd1306
+
+    stopped = Event()
+
+    def stop(signum, frame):
+        """Poproś pętlę o zakończenie po SIGTERM."""
+        stopped.set()
+
+    signal.signal(signal.SIGTERM, stop)
     device = ssd1306(i2c(port=3, address=0x3C), width=128, height=64)
     last = None
     try:
-        while True:
+        while not stopped.is_set():
             try:
                 values = readings()
             except (OSError, ValueError, KeyError, TypeError) as error:
                 print('API:', error, flush=True)
                 values = (None, None, None)
+            if stopped.is_set():
+                break
             image = frame(*values)
             if image.tobytes() != last:
                 device.display(image)
                 last = image.tobytes()
-            time.sleep(10)
+            stopped.wait(10)
     except KeyboardInterrupt:
         pass
     finally:
-        device.clear()
-        device.hide()
+        try:
+            device.clear()
+        finally:
+            device.hide()
 
 
 if __name__ == '__main__':
