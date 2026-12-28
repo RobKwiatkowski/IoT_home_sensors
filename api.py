@@ -1,4 +1,4 @@
-"""API jednej stacji oraz opcjonalny dashboard."""
+"""HTTP API and optional dashboard for a single station."""
 import logging
 import sqlite3
 import time
@@ -20,6 +20,7 @@ router = APIRouter()
 
 
 def get_config(request: Request):
+    """Return the settings loaded at application startup."""
     return request.app.state.config
 
 
@@ -27,6 +28,7 @@ Settings = Annotated[Config, Depends(get_config)]
 
 
 def device_metadata(config):
+    """Select the configuration fields the API exposes to clients."""
     metadata = config.device.model_dump()
     metadata["sensors"] = [
         {"id": key, "type": sensor.type, "name": sensor.name, "enabled": sensor.enabled,
@@ -44,6 +46,7 @@ def device_metadata(config):
 
 
 def read_measurements(config, db, registered):
+    """Collect the latest reading per active sensor, keeping metrics from the same cycle."""
     result = {}
     for key, sensor in config.active_sensors.items():
         rows = {}
@@ -61,6 +64,7 @@ def read_measurements(config, db, registered):
 
 @router.get("/", include_in_schema=False)
 def dashboard(config: Settings):
+    """Serve the dashboard when it is enabled in the configuration."""
     if not config.dashboard.enabled:
         raise HTTPException(404, "Dashboard jest wyłączony")
     return FileResponse(APP_DIR / "index.html", headers={"Cache-Control": "no-store"})
@@ -68,11 +72,13 @@ def dashboard(config: Settings):
 
 @router.get("/api/v1/device")
 def device(config: Settings):
+    """Return device metadata and dashboard settings."""
     return device_metadata(config)
 
 
 @router.get("/api/v1/measurements/latest")
 def measurements_latest(config: Settings):
+    """Read current measurements and derived values in one database snapshot."""
     with closing(connect(config)) as db:
         db.execute("BEGIN")
         registered = channels(db, config.device.id)
@@ -82,6 +88,7 @@ def measurements_latest(config: Settings):
 
 
 def history(db, channel, hours, since, margin=0):
+    """Return minute statistics for the requested range or incremental cursor."""
     end = int(time.time()) // 60
     start = max(end - 60 * hours - margin, min(since, end))
     return dict(start=start, end=end, rows=minute_rows(db, channel, start * 60, end * 60))
@@ -90,6 +97,7 @@ def history(db, channel, hours, since, margin=0):
 @router.get("/api/v1/measurements/history")
 def measurements_history(config: Settings, sensor: str, metric: str,
                          hours: int = Query(1, ge=1, le=168), since: int = Query(0, ge=0)):
+    """Look up one sensor metric and return its completed minutes."""
     with closing(connect(config)) as db:
         channel = channels(db, config.device.id).get((sensor, metric))
         configured = config.sensors.get(sensor)
@@ -103,6 +111,7 @@ def measurements_history(config: Settings, sensor: str, metric: str,
 
 @router.get("/api/v1/health")
 def health(config: Settings):
+    """Report sensor freshness and return HTTP 503 when storage is unusable."""
     try:
         with closing(connect(config)) as db:
             db.execute("BEGIN")
@@ -141,6 +150,7 @@ def health(config: Settings):
 
 
 def legacy_rows(db, registered):
+    """Read the standard channels in the order expected by legacy clients."""
     return [
         latest(db, registered.get((channel.sensor_id, channel.metric)))
         for channel in LEGACY_CHANNELS
@@ -149,12 +159,14 @@ def legacy_rows(db, registered):
 
 @router.get("/station/latest")
 def station_latest(config: Settings):
+    """Return the current readings in the legacy six-slot format."""
     with closing(connect(config)) as db:
         db.execute("BEGIN")
         return legacy_rows(db, channels(db, config.device.id))
 
 
 def legacy_history(config, legacy, hours, since, margin=0):
+    """Translate a legacy channel into the current device's database channel."""
     with closing(connect(config)) as db:
         registered = channels(db, config.device.id)
         channel = registered.get((legacy.sensor_id, legacy.metric))
@@ -164,16 +176,19 @@ def legacy_history(config, legacy, hours, since, margin=0):
 @router.get("/station/history")
 def station_history(config: Settings, channel: int = Query(..., ge=2, le=6),
                     hours: int = Query(1, ge=1, le=168), since: int = Query(0, ge=0)):
+    """Return completed minutes for legacy channels 2 through 6."""
     return legacy_history(config, LEGACY_CHANNELS[channel - 1], hours, since, margin=4)
 
 
 @router.get("/dashboard-minutes")
 def minutes(config: Settings, hours: int = Query(1, ge=1, le=168), since: int = Query(0, ge=0)):
+    """Return the legacy LM75A temperature history."""
     return legacy_history(config, LEGACY_CHANNELS[0], hours, since)
 
 
 @router.get("/station/summary")
 def summary(config: Settings):
+    """Return legacy readings together with the configured derived values."""
     with closing(connect(config)) as db:
         db.execute("BEGIN")
         registered = channels(db, config.device.id)
@@ -184,8 +199,11 @@ def summary(config: Settings):
 
 
 def create_app(config=None):
+    """Build the FastAPI application and attach its routes."""
+
     @asynccontextmanager
     async def lifespan(app):
+        """Load the settings once at startup and reject a disabled API."""
         settings = config if config is not None else load_config()
         if not settings.api.enabled:
             raise RuntimeError("API jest wyłączone w konfiguracji")
@@ -204,6 +222,7 @@ def create_app(config=None):
 
 
 def main():
+    """Start one Uvicorn worker using the configured bind address and port."""
     config = load_config()
     if config.api.enabled:
         import uvicorn

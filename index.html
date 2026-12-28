@@ -54,17 +54,17 @@ aside b{font-size:17px}
 <footer><span>Raspberry Pi Zero W · UI 4.0</span><span id="sensor-status" hidden></span><span id="refresh"></span></footer>
 </main><script>
 
-/** Znajduje pierwszy element pasujący do selektora CSS. */
+/** Find the first element matching a CSS selector. */
 const $=s=>document.querySelector(s), canvas=$('canvas'), tip=$('output'), ctx=canvas.getContext('2d')
-/** Formatuje liczbę po polsku z jednym miejscem po przecinku. */
+/** Format a number with one decimal place using the Polish locale. */
 const fmt=v=>v.toLocaleString('pl-PL',{minimumFractionDigits:1,maximumFractionDigits:1})
 const minuteMs=60_000, hourMs=60*minuteMs
-/** Liczy centrowane średnie minutowe bez przekraczania luk w danych. */
+/** Compute centered minute averages without crossing gaps. */
 function windowMeans(samples,begin,end,windowMinutes){
  // Minute means have equal weight. Never cross a missing minute.
- const data=samples.filter(/** Wybiera próbki w żądanym przedziale. */ p=>p.t>=begin&&p.t<end)
+ const data=samples.filter(/** Select samples inside the visible time range. */ p=>p.t>=begin&&p.t<end)
  const radius=Math.floor(windowMinutes/2)
- return data.map(/** Wygładza próbkę za pomocą symetrycznych par sąsiadów. */ ({t,v},i)=>{
+ return data.map(/** Smooth each point using symmetric pairs of neighbors. */ ({t,v},i)=>{
   let sum=v, weight=1
   for(let k=1;k<=radius;k++){
    const a=data[i-k],b=data[i+k]
@@ -97,12 +97,14 @@ const fresh=row=>{
 const valid=id=>online&&fresh(data(id))&&Number.isFinite(data(id)[seriesById[id].metric])
 const measurement=id=>data(id)[seriesById[id].metric]
 
+/** Create a DOM element and insert its text without interpreting HTML. */
 function element(tag,text){
  const node=document.createElement(tag)
  if(text!==undefined)node.textContent=text
  return node
 }
 
+/** Build the dashboard controls and cards from device metadata. */
 function initialize(metadata){
  config=metadata
  const title=config.name+' · '+config.location
@@ -172,6 +174,7 @@ function initialize(metadata){
  if(mode)controls()
 }
 
+/** Refresh current readings, availability messages and temperature comparisons. */
 function cards(){
  const ids=Object.keys(seriesById), count=ids.filter(valid).length
  const state=$('#state')
@@ -212,16 +215,17 @@ function cards(){
   }
  }
 }
+/** Return the stroke pattern for a series, leaving the main temperature line solid. */
 function dash(id){
  if(seriesById[id].metric!=='temperature'||id===primaryTemperature)return []
  return groups.temperature.indexOf(id)%2?[8,5]:[3,4]
 }
-/** Buduje przyciski zakładek, zakresu czasu i legendy wykresu. */
+/** Build the metric tabs, time range buttons and chart legend. */
 function controls(){
  for(const [sel,items,val,fn] of [
-  ['#tabs',Object.keys(groups).map(metric=>[metric,metrics[metric][0]]),mode,/** Przełącza zakładkę. */ k=>mode=k],
-  ['nav',ranges,hours,/** Ustawia zakres wykresu w godzinach. */ k=>hours=k],
-  ['#legend',groups[mode].map(/** Dobiera nazwę czujnika do numeru kanału. */ i=>[i,names[i]]),null,/** Przełącza widoczność serii, zachowując co najmniej jedną. */ k=>{if(hidden.has(k))hidden.delete(k);else if(active().length>1)hidden.add(k)}]
+  ['#tabs',Object.keys(groups).map(metric=>[metric,metrics[metric][0]]),mode,/** Switch to another metric tab. */ k=>mode=k],
+  ['nav',ranges,hours,/** Set the chart range in hours. */ k=>hours=k],
+  ['#legend',groups[mode].map(/** Pair each series ID with its display name. */ i=>[i,names[i]]),null,/** Toggle a series while keeping at least one visible. */ k=>{if(hidden.has(k))hidden.delete(k);else if(active().length>1)hidden.add(k)}]
  ]){
   $(sel).replaceChildren()
   for(const [k,label] of items){
@@ -237,23 +241,23 @@ function controls(){
    }
    if(val===null)b.style.color=colors[k]
    b.setAttribute('aria-pressed',val===null?!hidden.has(k):k===val)
-   /** Stosuje wybór i odświeża przyciski oraz historię. */
+   /** Apply the selection and refresh the controls and history. */
    b.onclick=()=>{fn(k);controls();historyUpdate()}
    $(sel).append(b)
   }
  }
 }
-/** Rysuje wykres z pamięci podręcznej i aktualizuje statystyki. */
+/** Draw the chart from cached data and update the statistics. */
 function render(){
  if(!mode)return
  const end=Math.floor(Date.now()/minuteMs)*minuteMs,begin=end-hours*hourMs
  const ids=active(),win=windows.get(hours)
  $("#diff").hidden=mode!=='temperature'||groups.temperature.length<2
  $('#chart-title').textContent=(win>1?'Średnia centrowana · '+win+' min':'Średnie minutowe')+' · '+metrics[mode][1]
- const series=ids.map(/** Wygładza historię danego kanału. */ i=>windowMeans(cache[i]?.rows||[],begin,end,win))
+ const series=ids.map(/** Smooth the history for this channel. */ i=>windowMeans(cache[i]?.rows||[],begin,end,win))
  const stats=[]
  let lo=Infinity,hi=-Infinity
- /** Liczy statystyki kanału i uwzględnia jego serię w skali wykresu. */
+ /** Compute each channel's statistics and include its series in the chart scale. */
  ids.forEach((i,j)=>{
   let min=Infinity,max=-Infinity,sum=0,n=0
   for(const p of cache[i]?.rows||[])if(p.t>=begin&&p.t<end){
@@ -264,7 +268,7 @@ function render(){
  })
  $('#stats').style.whiteSpace='pre-line'
  $('#stats').textContent=stats.join('\n')
- $('#status').textContent=ids.some(/** Sprawdza, czy pobranie danych kanału się nie powiodło. */ i=>cache[i]?.error)?'Błąd historii · ponowię próbę':ids.some(/** Sprawdza, czy trwa pobieranie danych kanału. */ i=>cache[i]?.busy)?'Pobieranie historii…':'Statystyki z surowych pomiarów'
+ $('#status').textContent=ids.some(/** Check for a history request failure. */ i=>cache[i]?.error)?'Błąd historii · ponowię próbę':ids.some(/** Check whether a history request is in progress. */ i=>cache[i]?.busy)?'Pobieranie historii…':'Statystyki z surowych pomiarów'
  const w=canvas.clientWidth,h=canvas.clientHeight,d=devicePixelRatio
  canvas.width=w*d; canvas.height=h*d;ctx.scale(d,d)
  tip.hidden=true; canvas.onpointermove=canvas.onpointerdown=null
@@ -273,9 +277,9 @@ function render(){
  const left=57,right=w-40,bottom=h-28
  const mid=Math.round((hi+lo)*5)/10
  const step=Math.max(.2,Math.ceil(Math.max(hi-mid,mid-lo)*5)/10)
- /** Przelicza czas na współrzędną poziomą wykresu. */
+ /** Convert a timestamp to a horizontal chart coordinate. */
  const x=t=>left+(right-left)*(t-begin)/(end-begin),
-  /** Przelicza wartość na współrzędną pionową wykresu. */
+  /** Convert a value to a vertical chart coordinate. */
   y=v=>14+(bottom-14)*((mid-v)/step+2)/4
  ctx.textAlign='right'
  for(let i=-2;i<=2;i++){
@@ -286,7 +290,7 @@ function render(){
  const axisFormat=hours>=24?dayTimeFormat:timeFormat
  const ticks=hours>=24?(w<480?2:5):(w<480?3:6)
  for(let i=0;i<=ticks;i++){const t=begin+(end-begin)*i/ticks;ctx.fillText(axisFormat.format(t),x(t),h-4)}
- /** Rysuje serię kanału z przerwami w miejscach bez danych. */
+ /** Draw each series with breaks where data is missing. */
  ids.slice().reverse().forEach(id=>{
   const j=ids.indexOf(id)
   ctx.setLineDash(dash(id))
@@ -300,27 +304,27 @@ function render(){
   ctx.stroke();ctx.setLineDash([])
   if(prev){ctx.beginPath();ctx.arc(x(prev.t),y(prev.v),3,0,Math.PI*2);ctx.fill()}
  })
- /** Pokazuje wartości z minuty wskazanej na wykresie. */
+ /** Show the values for the minute under the pointer. */
  canvas.onpointermove=canvas.onpointerdown=e=>{
   const px=e.clientX-canvas.getBoundingClientRect().left
   const t=Math.round((begin+(px-left)/(right-left)*(end-begin))/minuteMs)*minuteMs
   const lines=[]
-  series.forEach(/** Dodaje odczyt danej serii do dymka. */ (s,j)=>{const p=s.find(/** Szuka punktu z wybranej minuty. */ p=>p.t===t);if(p)lines.push(names[ids[j]]+'  '+fmt(p.v)+' '+metrics[mode][1])})
+  series.forEach(/** Add this series to the tooltip. */ (s,j)=>{const p=s.find(/** Find the point for the selected minute. */ p=>p.t===t);if(p)lines.push(names[ids[j]]+'  '+fmt(p.v)+' '+metrics[mode][1])})
   tip.hidden=!lines.length
   tip.textContent=axisFormat.format(t)+'\n'+lines.join('\n')
   tip.style.left=Math.max(0,Math.min(w-tip.offsetWidth,px-65))+'px'
   tip.style.top='0'
  }
 }
-/** Ukrywa dymek po opuszczeniu wykresu przez wskaźnik. */
+/** Hide the tooltip when the pointer leaves the chart. */
 canvas.onpointerleave=()=>tip.hidden=true
-/** Pobiera JSON z API w podanym limicie czasu. */
+/** Fetch JSON from the API within a time limit. */
 async function get(path,ms){
  const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(ms)})
  if(!r.ok)throw Error(r.status)
  return r.json()
 }
-/** Pobiera historię kanału i uzupełnia jego pamięć podręczną. */
+/** Fetch history for one channel and merge it into the cache. */
 async function load(i){
  const c=cache[i]??={rows:[],hours:0,end:0}
  const now=Math.floor(Date.now()/minuteMs)
@@ -334,14 +338,14 @@ async function load(i){
   const r=await get(path+'hours='+range+'&since='+(full?0:c.end-2),90000)
   if(full)c.hours=range
   const cut=(r.end-c.hours*60-4)*minuteMs
-  c.rows=(full?[]:c.rows.filter(/** Zachowuje starsze dane mieszczące się w oknie historii. */ p=>p.t>=cut&&p.t<r.start*minuteMs)).concat(r.rows.map(/** Zamienia wiersz API na punkt wykresu ze statystykami. */ ([m,v,n,lo,hi])=>({t:m*minuteMs,v,n,lo,hi})))
+  c.rows=(full?[]:c.rows.filter(/** Keep older cached points inside the history range. */ p=>p.t>=cut&&p.t<r.start*minuteMs)).concat(r.rows.map(/** Convert an API row into a chart point and its statistics. */ ([m,v,n,lo,hi])=>({t:m*minuteMs,v,n,lo,hi})))
   c.end=r.end
  }catch{c.error=true}
  finally{c.busy=false;if(active().includes(i)){if(!c.error&&c.hours<hours)load(i);render()}}
 }
-/** Zleca pobranie historii widocznych kanałów i odrysowuje wykres. */
+/** Load history for visible series and redraw the chart. */
 function historyUpdate(){active().forEach(load);render()}
-/** Odświeża historię i bieżące odczyty, gdy strona jest widoczna. */
+/** Refresh history and current readings while the page is visible. */
 async function update(){
  if(document.hidden||reading)return
  reading=true

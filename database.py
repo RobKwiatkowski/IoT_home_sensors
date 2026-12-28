@@ -1,4 +1,4 @@
-"""Operacje SQLite wspólne dla rejestratora i API."""
+"""SQLite operations shared by the recorder and API."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import sqlite3
@@ -14,6 +14,7 @@ class LegacyChannel:
 
     @property
     def sensor_id(self):
+        """Return the configuration key corresponding to a legacy sensor label."""
         return self.sensor.lower()
 
 
@@ -35,6 +36,7 @@ class Channel:
 
 
 def storage_sensor(device_id, sensor_id, metric):
+    """Translate standard legacy keys into the sensor names stored in SQLite."""
     if device_id == LEGACY_DEVICE:
         for legacy in LEGACY_CHANNELS:
             if sensor_id == legacy.sensor_id and metric == legacy.metric:
@@ -43,18 +45,21 @@ def storage_sensor(device_id, sensor_id, metric):
 
 
 def connect(config, mode="ro"):
+    """Open SQLite in the requested access mode and enable foreign key checks."""
     db = sqlite3.connect(config.storage.path.as_uri() + f"?mode={mode}", uri=True, timeout=10)
     db.execute("PRAGMA foreign_keys=ON")
     return db
 
 
 def configured_metrics(config):
+    """Yield every metric belonging to an enabled sensor instance."""
     for sensor_id, sensor in config.active_sensors.items():
         for metric in DRIVERS[sensor.type].metrics:
             yield sensor_id, metric
 
 
 def channels(db, device_id):
+    """Map the current device's sensor and metric pairs to database channels."""
     return {
         (sensor.lower(), metric): Channel(number, sensor == "LM75A" and device_id == LEGACY_DEVICE)
         for number, sensor, metric in db.execute(
@@ -64,6 +69,7 @@ def channels(db, device_id):
 
 
 def save(db, registered, stamp, readings):
+    """Write all valid readings from one cycle in a single transaction."""
     previous_format = []
     values = []
     for sensor_id, measurement in readings.items():
@@ -79,10 +85,12 @@ def save(db, registered, stamp, readings):
 
 
 def iso_seconds(seconds):
+    """Format Unix seconds as an ISO 8601 timestamp in UTC."""
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds")
 
 
 def latest(db, channel):
+    """Fetch the most recent stored reading for a channel, if it exists."""
     if channel is None:
         return None
     if channel.legacy_temperature:
@@ -96,6 +104,7 @@ def latest(db, channel):
 
 
 def minute_rows(db, channel, first_second, end_second, *, inclusive=False):
+    """Aggregate raw readings into minute averages, counts, minima and maxima."""
     if channel is None:
         return []
     end_operator = "<=" if inclusive else "<"
@@ -113,11 +122,13 @@ def minute_rows(db, channel, first_second, end_second, *, inclusive=False):
 
 
 def timestamp(value):
+    """Convert a stored ISO timestamp to Unix seconds, treating naive timestamps as UTC."""
     dt = datetime.fromisoformat(value)
     return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
 
 
 def is_fresh(stamp, now, max_age):
+    """Check a timestamp against the freshness limit with five seconds of clock tolerance."""
     try:
         return -5 <= now - timestamp(stamp) < max_age
     except (TypeError, ValueError, OverflowError):

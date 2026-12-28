@@ -339,9 +339,10 @@ obok api.py, jeśli ich ścieżki są wolne. Kopię tego modułu trzymaj poza re
 
 ## Dodawanie sterownika i testy
 
-1. Utwórz moduł w sensors/ z klasą pochodną Sensor. Zaimplementuj initialize
-   i read. Zwróć słownik, którego klucze to metryki, i zgłaszaj OSError
-   lub ValueError, kiedy odczyt się nie powiedzie.
+1. Utwórz moduł w sensors/ z klasą przyjmującą numer magistrali i adres.
+   W initialize otwórz połączenie przez sensors/i2c.py, a w close zamknij
+   uchwyt. W read zwróć słownik według metryk i zgłaszaj OSError lub
+   ValueError, kiedy odczyt się nie powiedzie.
 2. Dodaj klasę i obsługiwane metryki do DRIVERS w sensors/registry.py.
    Nowy kanał powstanie po dodaniu instancji do YAML i wykonaniu migracji.
 3. Dodaj test z atrapą I²C i przykładową ramką danych od producenta.

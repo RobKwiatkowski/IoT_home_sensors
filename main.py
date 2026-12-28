@@ -1,4 +1,4 @@
-"""Odczyt aktywnych czujników i zapis jednego cyklu w transakcji."""
+"""Read enabled sensors and save each sampling cycle as one transaction."""
 import argparse
 import logging
 import math
@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 class Recorder:
     def __init__(self, config, clock=time.monotonic):
+        """Construct enabled sensor drivers without opening any I²C connections."""
         self.sensors = {
             key: DRIVERS[sensor.type].sensor_class(sensor.bus, sensor.address)
             for key, sensor in config.active_sensors.items()
@@ -26,6 +27,7 @@ class Recorder:
         self.last_error = {}
 
     def close_sensor(self, key):
+        """Mark a sensor for reinitialization and release its connection."""
         self.ready.discard(key)
         try:
             self.sensors[key].close()
@@ -33,6 +35,7 @@ class Recorder:
             log.debug("Błąd zamykania %s", key, exc_info=True)
 
     def sample(self):
+        """Read each sensor independently and rate-limit repeated failure messages."""
         readings = {}
         for key, sensor in self.sensors.items():
             try:
@@ -56,11 +59,13 @@ class Recorder:
         return readings
 
     def close(self):
+        """Release the connections opened by all sensor drivers."""
         for key in self.sensors:
             self.close_sensor(key)
 
 
 def run(config, stopped, probe=False):
+    """Probe the sensors or save each cycle on a monotonic schedule until stopped."""
     if not config.active_sensors:
         return
     recorder = Recorder(config)
@@ -89,6 +94,7 @@ def run(config, stopped, probe=False):
 
 
 def main():
+    """Load settings, register signal handlers and start the recorder."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", action="store_true")
     args = parser.parse_args()
@@ -97,6 +103,7 @@ def main():
     stopped = Event()
 
     def stop(signum, frame):
+        """Ask the recording loop to stop after the current cycle."""
         stopped.set()
 
     signal.signal(signal.SIGTERM, stop)

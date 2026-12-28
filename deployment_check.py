@@ -1,4 +1,4 @@
-"""Sprawdza gotowość usług i zapis po ich uruchomieniu, także przy wyłączonym API."""
+"""Check service readiness and fresh recordings, including deployments without an API."""
 from argparse import ArgumentParser
 from contextlib import closing
 import json
@@ -12,6 +12,7 @@ from database import channels, configured_metrics, connect, latest, timestamp
 
 
 def check(config, cutoff, opener):
+    """Verify the database and a new recording cycle, then check the enabled HTTP routes."""
     metrics = list(configured_metrics(config))
     with closing(connect(config)) as db:
         registered = channels(db, config.device.id)
@@ -27,6 +28,7 @@ def check(config, cutoff, opener):
         return
 
     def get(path):
+        """Fetch and decode JSON from a local API route."""
         with opener.open(config.api.local_url + path, timeout=5) as response:
             return json.load(response)
 
@@ -48,6 +50,7 @@ def check(config, cutoff, opener):
 
 
 def main():
+    """Retry deployment checks until they succeed or the deadline expires."""
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--since", required=True, type=int)
     args = parser.parse_args()

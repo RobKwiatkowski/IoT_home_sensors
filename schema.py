@@ -10,7 +10,7 @@ from sensors.registry import UNITS
 
 
 def upgrade(db, config):
-    """Uzupełnij schemat i zarejestruj aktywne kanały w jednej transakcji."""
+    """Create missing schema objects and register active channels in a single transaction."""
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS measurements(
@@ -57,7 +57,7 @@ def upgrade(db, config):
 
 
 def copy_database(source, destination):
-    """Zapisz sprawdzoną kopię SQLite bez nadpisywania istniejącego pliku."""
+    """Create and verify a SQLite backup without overwriting the destination."""
     with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
@@ -72,6 +72,7 @@ def copy_database(source, destination):
 
 
 def cli():
+    """Run a migration, back up the database or import an existing SQLite file."""
     parser = ArgumentParser(description="Tworzy, migruje i kopiuje bazę pomiarów")
     parser.add_argument("--config", type=Path)
     action = parser.add_mutually_exclusive_group()

@@ -8,12 +8,14 @@ from database import Channel, iso_seconds
 
 class CalculationsTests(unittest.TestCase):
     def test_humidity(self):
+        """Check the Magnus calculation and zero or invalid humidity inputs."""
         dew, absolute = derived(22.5, 48.3)
         self.assertEqual((round(dew, 1), round(absolute, 1)), (11, 9.6))
         self.assertEqual(derived(20, 0), (None, 0))
         self.assertEqual(derived(20, -1), (None, None))
 
     def test_regression_window_and_minimum_coverage(self):
+        """Check that regression requires sufficient coverage within its configured window."""
         with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE sensor_values(channel_id, timestamp, value)")
             now = 86400

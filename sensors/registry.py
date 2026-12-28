@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 
 from .aht20 import AHT20
-from .base import Sensor
 from .bh1750 import BH1750
 from .bmp280 import BMP280
 from .lm75a import LM75A
@@ -9,7 +8,7 @@ from .lm75a import LM75A
 
 @dataclass(frozen=True)
 class Driver:
-    sensor_class: type[Sensor]
+    sensor_class: type
     metrics: tuple[str, ...]
 
 

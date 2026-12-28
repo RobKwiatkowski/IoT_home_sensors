@@ -13,6 +13,7 @@ from tests.test_config import CONFIGS
 
 class DatabaseTests(unittest.TestCase):
     def setUp(self):
+        """Prepare isolated storage and a fixed timestamp for migration tests."""
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.directory = Path(temp.name)
@@ -21,6 +22,7 @@ class DatabaseTests(unittest.TestCase):
         self.stamp = "2026-01-01T00:00:00+00:00"
 
     def test_legacy_import_backup_and_migrate(self):
+        """Verify a WAL-aware import and a backup after migration."""
         source = self.directory / "old.db"
         backup = self.directory / "backup.db"
         with closing(sqlite3.connect(source)) as db:
@@ -43,8 +45,9 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(snapshot.execute("SELECT * FROM measurements").fetchall(), [(1, self.stamp, 19.5)])
 
     def test_migrate_v4_then_change_profile_and_device_id(self):
+        """Verify that migrating v4 data and changing profiles or device IDs preserves history."""
         with closing(connect(self.config, "rwc")) as db:
-            # Schemat v4 przed migracją, ze wszystkimi kanałami i danymi z obu tabel.
+            # Recreate the v4 schema with all legacy channels and readings in both tables.
             db.executescript("""
                 CREATE TABLE measurements(id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, temperature REAL NOT NULL);
                 CREATE TABLE sensor_channels(id INTEGER PRIMARY KEY, device_id TEXT NOT NULL,
@@ -90,6 +93,7 @@ class DatabaseTests(unittest.TestCase):
                              [("aht20", 30.0)])
 
     def test_atomic_save_and_channel_repair(self):
+        """Check that migration repairs a missing channel and that failed writes roll back the cycle."""
         with closing(connect(self.config, "rwc")) as db:
             upgrade(db, self.config)
             with db:
@@ -104,6 +108,7 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM all_measurements").fetchone(), (2,))
 
     def test_missing_database_is_required(self):
+        """Check that the API and existing-database migration do not create a missing database."""
         with patch("schema.load_config", return_value=self.config), patch("sys.argv", ["schema.py", "--existing"]):
             with self.assertRaises(sqlite3.OperationalError):
                 cli()

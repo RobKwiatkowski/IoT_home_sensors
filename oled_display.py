@@ -1,4 +1,4 @@
-"""Opcjonalny wyświetlacz SSD1306, układ B (128 × 64)."""
+"""Optional SSD1306 OLED display with the 128 × 64 layout B."""
 import json
 import logging
 import math
@@ -15,11 +15,13 @@ log = logging.getLogger(__name__)
 
 
 def readings(config, opener, now=None):
+    """Read fresh temperature, humidity and pressure from the configured API sources."""
     with opener.open(config.api.local_url + "/api/v1/measurements/latest", timeout=5) as response:
         measurements = json.load(response)["measurements"]
     now = time.time() if now is None else now
 
     def value(metric, low, high):
+        """Return a reading only when it is fresh, finite and within the display range."""
         row = measurements.get(config.sources.get(metric), {})
         reading = row.get(metric)
         if (isinstance(reading, (int, float)) and math.isfinite(reading) and low <= reading <= high
@@ -32,18 +34,21 @@ def readings(config, opener, now=None):
 
 @lru_cache(maxsize=24)
 def font(size):
+    """Load and cache the display font at the requested size."""
     from PIL import ImageFont
 
     return ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', size)
 
 
 def frame(temp, humidity, pressure):
+    """Render the 128 × 64 monochrome frame, using dashes for missing values."""
     from PIL import Image, ImageDraw
 
     image = Image.new('1', (128, 64))
     draw = ImageDraw.Draw(image)
 
     def label(box, text, size):
+        """Center a label in its box and reduce its font size until it fits."""
         x, y, w, h = box
         for n in range(size, 5, -1):
             face = font(n)
@@ -69,6 +74,7 @@ def frame(temp, humidity, pressure):
 
 
 def main():
+    """Refresh the enabled OLED and clear it before exiting."""
     config = load_config()
     setup_logging(config)
     display = config.display
@@ -81,6 +87,7 @@ def main():
     stopped = Event()
 
     def stop(signum, frame):
+        """Wake the display loop so it can clear the screen and stop."""
         stopped.set()
 
     signal.signal(signal.SIGTERM, stop)

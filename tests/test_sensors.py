@@ -21,6 +21,7 @@ from config import Config, load_config
 class SensorTests(unittest.TestCase):
     @patch("sensors.bh1750.time.sleep")
     def test_light(self, _sleep):
+        """Check the BH1750 measurement command, lux conversion and incomplete reads."""
         light = Mock()
         light.read.return_value = bytes.fromhex("00 52")
         self.assertAlmostEqual(read_light(light), 82 / 1.2)
@@ -30,6 +31,7 @@ class SensorTests(unittest.TestCase):
             read_light(light)
 
     def test_temperature_and_humidity_decoding(self):
+        """Check LM75A and AHT20 decoding with known bytes and an invalid checksum."""
         self.assertEqual(lm_temperature(bytes.fromhex("19 00")), 25)
         self.assertEqual(lm_temperature(bytes.fromhex("ff e0")), -0.125)
         data = bytes.fromhex("08 80 00 06 00 00")
@@ -39,6 +41,7 @@ class SensorTests(unittest.TestCase):
             decode_aht(data + b'\x00')
 
     def test_bosch_example(self):
+        """Check BMP280 compensation against the Bosch example values."""
         import struct
 
         numbers = (27504, 26435, -1000, 36477, -10685, 3024, 2855, 140, -7, 15500, -14600, 6000)
@@ -49,12 +52,14 @@ class SensorTests(unittest.TestCase):
         self.assertAlmostEqual(pressure, 1006.53, places=2)
 
     @patch("sensors.aht20.time.sleep")
-    @patch.object(AHT20, "open_raw")
+    @patch("sensors.aht20.open_raw")
     def test_aht_command_and_read(self, raw, _sleep):
+        """Check the AHT20 command sequence and decoded output using a fake bus."""
         device = raw.return_value
         device.read.side_effect = [b'\x00', bytes.fromhex("08 80 00 06 00 00 a6")]
         sensor = AHT20(2, 0x39)
         sensor.initialize()
+        raw.assert_called_once_with(2, 0x39)
         self.assertEqual(sensor.read(), {"temperature": 25, "humidity": 50})
         self.assertEqual([call.args[0] for call in device.write.call_args_list],
                          [bytes.fromhex("BE 08 00"), bytes.fromhex("AC 33 00")])
@@ -62,6 +67,7 @@ class SensorTests(unittest.TestCase):
         device.close.assert_called_once()
 
     def test_recorder_isolates_failures_and_retries(self):
+        """Verify that one sensor can fail and recover while the other continues recording."""
         raw = load_config(CONFIGS / "minimal.yaml").model_dump()
         raw["sensors"]["backup_aht"] = {**raw["sensors"]["aht20"], "bus": 2, "address": 0x39}
         cfg = Config.model_validate(raw)
@@ -88,10 +94,12 @@ class SensorTests(unittest.TestCase):
         second.close.assert_called_once()
 
     def test_disabled_oled_and_sensors_import_no_hardware_libraries(self):
+        """Verify that disabled hardware is not imported or initialized."""
         cfg = load_config(CONFIGS / "minimal.yaml")
         real_import = builtins.__import__
 
         def reject_hardware(name, *args, **kwargs):
+            """Fail the test if code tries to import an optional hardware library."""
             if name.split(".")[0] in {"PIL", "luma", "smbus", "fcntl"}:
                 self.fail(f"Import biblioteki sprzętowej: {name}")
             return real_import(name, *args, **kwargs)
@@ -103,6 +111,7 @@ class SensorTests(unittest.TestCase):
             recorder.close()
 
     def test_one_cycle_in_each_profile(self):
+        """Run one mocked recording cycle in each device profile and inspect the saved readings."""
         readings = {
             "lm75a": {"temperature": 22.25},
             "aht20": {"temperature": 22.5, "humidity": 48.3},

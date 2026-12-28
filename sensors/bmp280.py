@@ -1,19 +1,19 @@
 import struct
 import time
 
-from .base import Sensor
+from .i2c import open_bus
 
 
 def calibration(data):
-    """Odczytaj współczynniki kalibracyjne BMP280 z 24 bajtów."""
+    """Decode the Bosch calibration coefficients from the 24-byte register block."""
     if len(data) != 24 or not any(data) or all(b == 255 for b in data):
         raise ValueError("BMP280: błędne dane kalibracji")
     return struct.unpack("<HhhHhhhhhhhh", bytes(data))
 
 
 def decode_bmp(data, coefficients):
-    # Algorytm zmiennoprzecinkowy z dokumentacji Bosch BMP280.
-    """Przelicz odczyt BMP280 na temperaturę w °C i ciśnienie w hPa przy użyciu kalibracji."""
+    """Compensate raw BMP280 readings to obtain temperature in °C and pressure in hPa."""
+    # Use the floating-point compensation algorithm from the Bosch BMP280 datasheet.
     t1,t2,t3,p1,p2,p3,p4,p5,p6,p7,p8,p9 = coefficients
     adc_p = int.from_bytes(data[:3], "big") >> 4
     adc_t = int.from_bytes(data[3:], "big") >> 4
@@ -31,14 +31,22 @@ def decode_bmp(data, coefficients):
     return fine / 5120, p / 100
 
 
-class BMP280(Sensor):
+class BMP280:
+    def __init__(self, bus: int, address: int):
+        """Store the bus and address for this BMP280 without opening I²C."""
+        self.bus = bus
+        self.address = address
+        self.device = None
+
     def initialize(self):
-        self.device = self.open_bus()
+        """Verify the chip ID and load its factory calibration coefficients."""
+        self.device = open_bus(self.bus)
         if self.device.read_byte_data(self.address, 0xD0) != 0x58:
             raise ValueError("BMP280: ID różne od 0x58")
         self.coefficients = calibration(self.device.read_i2c_block_data(self.address, 0x88, 24))
 
     def read(self):
+        """Trigger a forced measurement and compensate the temperature and pressure readings."""
         self.device.write_byte_data(self.address, 0xF4, 0x25)
         time.sleep(0.1)
         if self.device.read_byte_data(self.address, 0xF3) & 8:
@@ -46,3 +54,9 @@ class BMP280(Sensor):
         data = self.device.read_i2c_block_data(self.address, 0xF7, 6)
         temperature, pressure = decode_bmp(data, self.coefficients)
         return {"temperature": temperature, "pressure": pressure}
+
+    def close(self):
+        """Close the I²C handle if it is open and allow the sensor to be initialized again."""
+        if self.device is not None:
+            device, self.device = self.device, None
+            device.close()

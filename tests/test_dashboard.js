@@ -6,6 +6,7 @@ const vm = require('node:vm')
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
 const script = html.match(/<script>([\s\S]+)<\/script>/)[1]
 
+/** Create a minimal DOM element for the dashboard tests. */
 function node() {
   const children = []
   return {
@@ -20,6 +21,7 @@ function node() {
   }
 }
 
+/** Run the dashboard script with fake API responses and capture its rendered elements. */
 async function start(sensors, sources, measurements) {
   const elements = new Map()
   const requests = []
@@ -60,6 +62,7 @@ async function start(sensors, sources, measurements) {
   return {elements, requests, context, intervals}
 }
 
+/** Check dynamic tabs, temperature comparisons and sensor availability messages. */
 async function main() {
   const stamp = new Date().toISOString()
   const aht20 = {id: 'pokoj', name: 'Pokój', type: 'aht20', enabled: true, metrics: ['temperature', 'humidity']}

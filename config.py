@@ -1,4 +1,4 @@
-"""Wspólna konfiguracja usług. Walidacja działa bez sprzętu i bazy."""
+"""Shared service configuration and validation without hardware or database access."""
 import logging
 import os
 from argparse import ArgumentParser
@@ -26,6 +26,7 @@ Hours = Annotated[int, Field(ge=1, le=168)]
 
 class UniqueKeyLoader(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
+        """Reject duplicate YAML keys before constructing a mapping."""
         keys = set()
         for key_node, _ in node.value:
             key = self.construct_object(key_node, deep=deep)
@@ -50,6 +51,7 @@ class Device(Section):
     @field_validator("timezone")
     @classmethod
     def valid_timezone(cls, value):
+        """Check that the configured IANA time zone is available."""
         try:
             ZoneInfo(value)
         except (ValueError, ZoneInfoNotFoundError) as error:
@@ -63,6 +65,7 @@ class Storage(Section):
     @field_validator("database")
     @classmethod
     def valid_path(cls, value):
+        """Validate an absolute SQLite file path outside the checkout."""
         path = Path(value)
         if not (path.is_absolute() or PurePosixPath(value).is_absolute()) or "\x00" in value:
             raise ValueError("baza SQLite wymaga ścieżki bezwzględnej")
@@ -74,6 +77,7 @@ class Storage(Section):
 
     @property
     def path(self):
+        """Return the resolved SQLite file path."""
         return Path(self.database).resolve()
 
 
@@ -83,6 +87,7 @@ class Measurement(Section):
 
     @model_validator(mode="after")
     def check_staleness(self):
+        """Require the freshness limit to exceed the sampling interval."""
         if self.stale_after_seconds <= self.interval_seconds:
             raise ValueError("stale_after_seconds musi być większe od interval_seconds")
         return self
@@ -98,6 +103,7 @@ class SensorConfig(Section):
     @field_validator("type")
     @classmethod
     def supported_driver(cls, value):
+        """Check that the sensor type has a registered driver."""
         if value not in DRIVERS:
             raise ValueError(f"nieznany sterownik: {value}")
         return value
@@ -111,12 +117,14 @@ class Api(Section):
     @field_validator("host")
     @classmethod
     def valid_host(cls, value):
+        """Validate and normalize the API bind address."""
         if "%" in value:
             raise ValueError("użyj adresu IP bez identyfikatora strefy")
         return str(ip_address(value))
 
     @property
     def local_url(self):
+        """Build a local URL, using loopback for wildcard bind addresses."""
         address = ip_address(self.host)
         host = {4: "127.0.0.1", 6: "::1"}[address.version] if address.is_unspecified else self.host
         return f"http://{host if address.version == 4 else '[' + host + ']'}:{self.port}"
@@ -128,6 +136,7 @@ class History(Section):
 
 
 def default_history():
+    """Build the default dashboard ranges and smoothing windows."""
     return [History(hours=h, window_minutes=w) for h, w in
             ((1, 1), (6, 1), (12, 1), (24, 5), (48, 5), (168, 30))]
 
@@ -140,6 +149,7 @@ class Dashboard(Section):
     @field_validator("history")
     @classmethod
     def distinct_ranges(cls, value):
+        """Reject repeated history ranges."""
         if len({item.hours for item in value}) != len(value):
             raise ValueError("powtórzony zakres godzin")
         return value
@@ -189,15 +199,18 @@ class Config(Section):
     @field_validator("sensors", "sources", mode="before")
     @classmethod
     def exact_keys(cls, value):
+        """Reject mapping keys with leading or trailing whitespace."""
         if isinstance(value, dict) and any(not isinstance(key, str) or key != key.strip() for key in value):
             raise ValueError("klucze muszą być tekstem bez początkowych i końcowych spacji")
         return value
 
     @property
     def active_sensors(self):
+        """Return only the sensor instances enabled for sampling."""
         return {key: sensor for key, sensor in self.sensors.items() if sensor.enabled}
 
     def enabled_services(self):
+        """Map systemd unit names to their enabled states."""
         return {
             "temperature.service": bool(self.active_sensors),
             "temperature-api.service": self.api.enabled,
@@ -206,6 +219,7 @@ class Config(Section):
 
     @model_validator(mode="after")
     def check_dependencies(self):
+        """Check I²C address conflicts, measurement sources and component dependencies."""
         active = self.active_sensors
         addresses = {}
         devices = list(active.items())
@@ -231,6 +245,7 @@ class Config(Section):
 
 
 def load_config(path=None):
+    """Load and validate YAML from an explicit path, the environment or the default location."""
     if path is None:
         path = os.environ.get("IOT_CONFIG_PATH", DEFAULT_CONFIG_PATH)
     with Path(path).open(encoding="utf-8-sig") as file:
@@ -238,15 +253,17 @@ def load_config(path=None):
 
 
 def db_path():
-    """Ścieżka używana również przez opcjonalne trasy legacy_v3."""
+    """Return the configured database path for callers such as legacy API routes."""
     return load_config().storage.path
 
 
 def setup_logging(config):
+    """Apply the configured Python log level and format."""
     logging.basicConfig(level=config.logging.level, format="%(levelname)s %(name)s: %(message)s")
 
 
 def cli():
+    """Validate the configuration or report which systemd units should run."""
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path)
     actions = parser.add_mutually_exclusive_group(required=True)

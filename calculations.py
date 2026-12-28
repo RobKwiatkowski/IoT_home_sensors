@@ -5,7 +5,7 @@ from database import is_fresh, minute_rows
 
 
 def derived(t, rh):
-    """Oblicz punkt rosy w °C i wilgotność bezwzględną w g/m³."""
+    """Calculate dew point in °C and absolute humidity in g/m³ with the Magnus formula."""
     if not isfinite(t) or t <= -243.12 or not 0 <= rh <= 100:
         return None, None
     if rh == 0:
@@ -15,7 +15,7 @@ def derived(t, rh):
 
 
 def trend(db, channel, now, hours):
-    """Regresja średnich minutowych. Zachowuje progi pokrycia z wersji 4.0."""
+    """Fit a pressure slope in hPa per hour when enough minutes of data are available."""
     minutes = hours * 60
     rows = minute_rows(db, channel, int(now) - hours * 3600, int(now), inclusive=True)
     if len(rows) < minutes * 0.9 or rows[-1][0] - rows[0][0] < minutes - 6:
@@ -25,6 +25,7 @@ def trend(db, channel, now, hours):
 
 
 def calculate(config, db, registered, measurements, now):
+    """Calculate enabled metrics from fresh readings at the configured sources."""
     settings = config.calculations
     result = dict(dew_point=None, absolute_humidity=None, pressure_trend=None)
     if settings.dew_point.enabled or settings.absolute_humidity.enabled:

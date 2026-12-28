@@ -20,17 +20,20 @@ from tests.test_config import CONFIGS
 
 class APITests(unittest.TestCase):
     def setUp(self):
+        """Create an isolated database path and a reference minute."""
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = str(Path(temp.name) / "test.db")
         self.now = int(time.time()) // 60 * 60
 
     def profile(self, name):
+        """Load a profile with storage redirected to the test database."""
         raw = load_config(CONFIGS / f"{name}.yaml").model_dump()
         raw["storage"]["database"] = self.path
         return raw
 
     def prepare(self, config, readings_by_offset):
+        """Migrate the test database and write readings at offsets from the reference minute."""
         with closing(connect(config, "rwc")) as db:
             upgrade(db, config)
             registered = channels(db, config.device.id)
@@ -39,6 +42,7 @@ class APITests(unittest.TestCase):
 
     @patch("api.time.time", return_value=86400)
     def test_development_legacy_and_dynamic_endpoints(self, clock):
+        """Check legacy responses and their dynamic equivalents against recorded data."""
         self.now = int(clock.return_value)
         cfg = Config.model_validate(self.profile("development"))
         self.prepare(cfg, [
@@ -74,6 +78,7 @@ class APITests(unittest.TestCase):
             self.assertEqual(client.get("/api/v1/measurements/history?sensor=bh1750&metric=humidity").status_code, 404)
 
     def test_minimal_health_and_disabled_dashboard(self):
+        """Check health transitions and the disabled dashboard route."""
         raw = self.profile("minimal")
         raw["dashboard"]["enabled"] = False
         cfg = Config.model_validate(raw)
@@ -93,6 +98,7 @@ class APITests(unittest.TestCase):
             self.assertEqual(client.get("/api/v1/measurements/history?sensor=bh1750&metric=illuminance").json()["rows"], [])
 
     def test_attic_dynamic_sources_and_staleness(self):
+        """Verify that the attic profile uses its configured sources and ignores stale readings."""
         raw = self.profile("attic")
         raw["sources"]["temperature"] = "lm75a"
         cfg = Config.model_validate(raw)
@@ -113,6 +119,7 @@ class APITests(unittest.TestCase):
         opener.open.assert_called_once_with("http://127.0.0.1:8000/api/v1/measurements/latest", timeout=5)
 
     def test_works_without_api(self):
+        """Verify that deployment checks succeed without making HTTP requests when the API is off."""
         raw = self.profile("minimal")
         raw["api"]["enabled"] = False
         raw["dashboard"]["enabled"] = False
@@ -127,6 +134,7 @@ class APITests(unittest.TestCase):
             pass
 
     def test_device_change_keeps_old_history_separate_on_both_apis(self):
+        """Verify that changing the device ID keeps both old and new API responses scoped to the current device."""
         raw = self.profile("minimal")
         previous = Config.model_validate(raw)
         self.prepare(previous, [(0, {"aht20": {"temperature": 18, "humidity": 50}})])

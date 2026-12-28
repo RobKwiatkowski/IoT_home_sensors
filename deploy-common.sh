@@ -4,6 +4,7 @@ repo=/opt/IoT_home_sensors
 units=(temperature.service temperature-api.service temperature-display.service)
 oled=temperature-display.service
 
+# Run a command as the service user with the same environment and state directory.
 as_service() {
   sudo systemd-run --quiet --wait --pipe --collect \
     --property=User=admin --property=UMask=0077 \
@@ -12,6 +13,7 @@ as_service() {
     --working-directory="$repo" "$@"
 }
 
+# Lock the checkout and validate the local YAML before changing services.
 prepare_deploy() {
   if [[ "$(id -un)" != admin ]]; then
     echo "Uruchom skrypt z konta admin, bez sudo przed bash." >&2
@@ -27,6 +29,7 @@ prepare_deploy() {
   as_service /usr/bin/python3 config.py --validate
 }
 
+# Save the current commit, unit definitions and activation state for recovery.
 snapshot() {
   backup_dir=$(as_service /usr/bin/mktemp -d /var/lib/iot-sensors/backup-XXXXXXXX)
   printf '%s\n' "$previous" > "$backup_dir/commit"
@@ -43,6 +46,7 @@ snapshot() {
   echo "Kopia jednostek i commit $previous w $backup_dir"
 }
 
+# Stop installed units and report any failure to the caller.
 stop_units() {
   local unit result=0
   for unit in "${units[@]}"; do
@@ -53,6 +57,7 @@ stop_units() {
   return "$result"
 }
 
+# On failure, restore the previous checkout and service state while keeping the live database.
 recover() {
   local status=$1 ok=true
   trap - EXIT
@@ -101,6 +106,7 @@ recover() {
   exit "$status"
 }
 
+# Save recovery information and arm the rollback handler before stopping services.
 begin_changes() {
   snapshot
   trap 'recover "$?"' EXIT
@@ -110,6 +116,7 @@ begin_changes() {
   stop_units
 }
 
+# Create a verified SQLite snapshot before migration. Allow a missing database only on a fresh install.
 backup_database() {
   local mode=$1
   as_service /usr/bin/python3 -c '
@@ -125,6 +132,7 @@ if source.exists() or argv[1] == "--existing":
 ' "$mode" "$backup_dir/temperature.db"
 }
 
+# Install unit files, apply the YAML service selection and check that the deployment is ready.
 apply_services() {
   local enabled unit target cutoff
   enabled=$(as_service /usr/bin/python3 config.py --enabled-services)
@@ -135,6 +143,7 @@ apply_services() {
       return 1
     fi
   done
+  # Record each attempted replacement so rollback can restore its original definition.
   touch "$backup_dir/units-changed"
   for unit in "${units[@]}"; do
     target="/etc/systemd/system/$unit"
@@ -146,6 +155,7 @@ apply_services() {
   cutoff=$(date +%s)
   for unit in "${units[@]}"; do
     if [[ $'\n'"$enabled"$'\n' == *$'\n'"$unit"$'\n'* ]]; then
+      # An OLED failure is reported separately from the recorder and API.
       if [[ "$unit" == "$oled" ]]; then
         sudo systemctl enable --now "$unit" || echo "Sprawdź start opcjonalnej usługi $unit." >&2
       else
@@ -169,6 +179,7 @@ apply_services() {
   :
 }
 
+# Disarm rollback after the deployment checks pass.
 finish_deploy() {
   trap - EXIT HUP INT TERM
   echo "Wdrożenie zakończone. Commit: $(git rev-parse HEAD)"
