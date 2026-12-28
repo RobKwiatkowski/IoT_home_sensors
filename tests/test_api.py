@@ -54,7 +54,7 @@ class APITests(unittest.TestCase):
         with patch("api.load_config", return_value=cfg), TestClient(app) as client:
             page = client.get("/")
             self.assertEqual(page.status_code, 200)
-            self.assertEqual(page.content, (APP_DIR / "index.html").read_bytes())
+            self.assertEqual(page.content, (APP_DIR / "dashboard" / "index.html").read_bytes())
             self.assertEqual(client.get("/api/v1/device").json()["sources"]["temperature"], "aht20")
             self.assertNotIn(self.path, client.get("/api/v1/device").text)
 

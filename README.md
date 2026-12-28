@@ -14,9 +14,9 @@ Czujniki I²C → rejestrator → SQLite → FastAPI → dashboard i opcjonalny 
 | config.py, configs/ | Walidacja YAML i przykładowe profile |
 | schema.py, database.py | Migracja, backup, rejestracja kanałów i transakcje SQLite |
 | api.py, calculations.py | API, odczyt danych i obliczenia bez zapisu wartości pochodnych |
-| index.html, oled_display.py | Dashboard v4.0 z wykresem Canvas oraz OLED w układzie B |
+| dashboard/, oled_display.py | Dashboard v4.0 z wykresem Canvas oraz OLED w układzie B |
 | services/, upgrade.sh, apply-config.sh | Jednostki systemd, aktualizacja kodu i zastosowanie lokalnego YAML |
-| tests/, test_window.js | Testy bez Raspberry Pi |
+| tests/, dashboard/tests/ | Testy bez Raspberry Pi |
 
 Brak odpowiedzi pojedynczego czujnika pozostawia lukę w danych. Rejestrator
 ponawia jego inicjalizację w kolejnych cyklach i zapisuje dostępne odczyty
@@ -352,8 +352,8 @@ Testy na komputerze deweloperskim (Python 3.11+, SQLite 3.38+).
 ~~~bash
 python -m pip install "pydantic>=2,<3" pyyaml fastapi httpx tzdata
 python -m unittest -v
-node test_window.js
-node tests/test_dashboard.js
+node dashboard/tests/test_window.js
+node dashboard/tests/test_dashboard.js
 ~~~
 
 Pakiet tzdata zapewnia strefy IANA na Windows. Node.js, httpx i atrapy sprzętu

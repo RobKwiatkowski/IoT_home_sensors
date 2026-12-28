@@ -67,7 +67,7 @@ def dashboard(config: Settings):
     """Serve the dashboard when it is enabled in the configuration."""
     if not config.dashboard.enabled:
         raise HTTPException(404, "Dashboard jest wyłączony")
-    return FileResponse(APP_DIR / "index.html", headers={"Cache-Control": "no-store"})
+    return FileResponse(APP_DIR / "dashboard" / "index.html", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/v1/device")
