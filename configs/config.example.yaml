@@ -1,0 +1,60 @@
+# Skopiuj wybrany profil do /etc/iot-sensors/config.yaml i dopasuj go do urządzenia.
+config_version: 1
+
+device:
+  id: pizerow
+  name: Stacja domowa
+  location: development
+  timezone: Europe/Warsaw
+
+storage:
+  database: /var/lib/iot-sensors/temperature.db
+
+measurement:
+  interval_seconds: 10
+  stale_after_seconds: 90
+
+sensors:
+  lm75a: {enabled: true, type: lm75a, name: LM75A, bus: 1, address: 0x48}
+  aht20: {enabled: true, type: aht20, name: AHT20, bus: 1, address: 0x38}
+  bmp280: {enabled: true, type: bmp280, name: BMP280, bus: 1, address: 0x77}
+  bh1750: {enabled: true, type: bh1750, name: BH1750, bus: 1, address: 0x23}
+
+sources:
+  temperature: aht20
+  humidity: aht20
+  pressure: bmp280
+  illuminance: bh1750
+
+api:
+  enabled: true
+  host: 0.0.0.0
+  port: 8000
+
+dashboard:
+  enabled: true
+  refresh_seconds: 30
+  history:
+    - {hours: 1, window_minutes: 1}
+    - {hours: 6, window_minutes: 1}
+    - {hours: 12, window_minutes: 1}
+    - {hours: 24, window_minutes: 5}
+    - {hours: 48, window_minutes: 5}
+    - {hours: 168, window_minutes: 30}
+
+calculations:
+  dew_point: {enabled: true}
+  absolute_humidity: {enabled: true}
+  pressure_trend: {enabled: true, window_hours: 6}
+
+display:
+  enabled: true
+  driver: ssd1306
+  bus: 3
+  address: 0x3C
+  width: 128
+  height: 64
+  refresh_seconds: 10
+
+logging:
+  level: INFO

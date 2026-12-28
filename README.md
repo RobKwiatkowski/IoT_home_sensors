@@ -1,204 +1,359 @@
-# pizerow · Stacja domowa 4.0
+# IoT Home Sensors · Stacja domowa 4.0
 
-Raspberry Pi Zero W, Raspberry Pi OS Trixie, Python 3.11+, SQLite 3.38+, I²C-1.
+Aplikacja dla Raspberry Pi Zero W z Raspberry Pi OS Trixie (32-bit). Każda stacja
+używa tej samej wersji kodu. Jej lokalny plik YAML określa czujniki, źródła
+pomiarów, bazę i usługi. Domyślna lokalizacja to /etc/iot-sensors/config.yaml.
 
-Rejestrator `main.py` zapisuje co 10 s w UTC. Interfejs wyświetla czas Warszawy
-i odświeża dane co 30 s. Nie wymaga CDN ani Node.js na Raspberry.
+## Jak działa aplikacja
 
-## Przepływ danych
+Czujniki I²C → rejestrator → SQLite → FastAPI → dashboard i opcjonalny OLED
 
-Czujniki → `main.py` → SQLite (`temperature.db`) → FastAPI (`api.py`) → przeglądarka (`index.html`)
+| Plik lub katalog | Rola |
+| --- | --- |
+| main.py, sensors/ | Odczyt aktywnych czujników, ponawianie komunikacji i wspólny czas UTC każdego cyklu |
+| config.py, configs/ | Walidacja YAML i przykładowe profile |
+| schema.py, database.py | Migracja, backup, rejestracja kanałów i transakcje SQLite |
+| api.py, calculations.py | API, odczyt danych i obliczenia bez zapisu wartości pochodnych |
+| index.html, oled_display.py | Dashboard v4.0 z wykresem Canvas oraz OLED w układzie B |
+| services/, upgrade.sh, apply-config.sh | Jednostki systemd, aktualizacja kodu i zastosowanie lokalnego YAML |
+| tests/, test_window.js | Testy bez Raspberry Pi |
 
-1. **Odczyt i zapis.** Co 10 s `main.py` odczytuje czujniki przez magistralę I²C
-   i zapisuje dostępne pomiary w SQLite ze znacznikiem czasu w UTC.
-2. **API.** Na żądanie przeglądarki `api.py` odczytuje dane z SQLite. Dla historii
-   grupuje pomiary według zakończonych minut i zwraca w JSON średnią, minimum,
-   maksimum i liczbę próbek z każdej minuty. Bieżące odczyty udostępnia osobno.
-3. **Wykres.** JavaScript w `index.html` pobiera historię przez HTTP i odświeża
-   dane co 30 s, gdy strona jest widoczna. Dla dłuższych zakresów wygładza
-   średnie minutowe i rysuje wykres na elemencie `<canvas>` z osią czasu
-   w strefie `Europe/Warsaw`.
+Brak odpowiedzi pojedynczego czujnika pozostawia lukę w danych. Rejestrator
+ponawia jego inicjalizację w kolejnych cyklach i zapisuje dostępne odczyty
+w jednej transakcji. Po SIGTERM lub SIGINT zamyka połączenia I²C i bazę.
+API działa z jednym workerem. Przeglądarka pobiera historię przyrostowo
+i rysuje wykres lokalnie, bez CDN. OLED odczytuje to samo API.
 
-## Instalacja na Raspberry Pi
+## Instalacja od zera
 
-Kod działa z checkoutu Git w `/opt/IoT_home_sensors`. Rejestrator i API działają
-na istniejącym koncie `admin`. Poniższe polecenia wykonaj z tego konta.
-Systemd zapewnia rejestratorowi dostęp do grupy `i2c`. Włącz I²C przed
-uruchomieniem usług.
+Zaloguj się jako istniejący użytkownik systemowy admin. Wybierz wspólną,
+wdrożoną gałąź Git dla wszystkich stacji.
 
-```bash
-sudo apt install git python3-smbus python3-fastapi python3-uvicorn
-sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 /opt/IoT_home_sensors
-git clone <URL_REPOZYTORIUM> /opt/IoT_home_sensors
+~~~bash
+sudo apt update
+sudo apt install git python3-smbus python3-fastapi python3-uvicorn python3-pydantic python3-yaml tzdata i2c-tools
+sudo install -d -o admin -g "$(id -gn admin)" -m 0755 /opt/IoT_home_sensors
+git clone --branch <WSPOLNA_GALAZ> <URL_REPOZYTORIUM> /opt/IoT_home_sensors
 cd /opt/IoT_home_sensors
-sudo install -d -o admin -g "$(id -gn admin)" -m 0750 /var/lib/iot-sensors
-```
+sudo install -d -o root -g "$(id -gn admin)" -m 0750 /etc/iot-sensors
+sudo install -m 0640 -o root -g "$(id -gn admin)" configs/minimal.yaml /etc/iot-sensors/config.yaml
+sudoedit /etc/iot-sensors/config.yaml
+/usr/bin/python3 config.py --validate
+~~~
 
-W poleceniu `git clone` zastąp `<URL_REPOZYTORIUM>` adresem swojego repozytorium.
-Domyślna baza to `/var/lib/iot-sensors/temperature.db`. Przy nowej instalacji
-utwórz ją poleceniem `/usr/bin/python3 schema.py`. Obie jednostki mają
-`StateDirectory=iot-sensors`, więc systemd zarządza katalogiem danych
-podczas uruchamiania usług.
+Podstaw adres repozytorium i nazwę wspólnej gałęzi w poleceniu clone. Przed
+uruchomieniem skonfiguruj magistrale I²C i zamontowane czujniki. Dla dysku
+z własną ścieżką bazy nadaj użytkownikowi admin prawo zapisu do katalogu i bazy.
+Domyślny katalog /var/lib/iot-sensors tworzy systemd. W systemie musi istnieć
+grupa i2c, z której korzystają jednostki rejestratora i OLED.
 
-### Przeniesienie istniejącej bazy
-
-Przed włączeniem nowych usług zapisz kopię starych definicji jednostek poza
-repozytorium, a następnie zatrzymaj oba stare procesy. Poniższe polecenia
-zakładają, że stara baza znajduje się w `/home/admin/temperature`.
-
-```bash
-sudo systemctl stop temperature.service temperature-api.service
-/usr/bin/python3 schema.py --import-from /home/admin/temperature/temperature.db
-/usr/bin/python3 schema.py --existing
-```
-
-Import używa mechanizmu backupu SQLite. Zachowuje pomiary, także zatwierdzone
-w pliku WAL, i odmawia nadpisania istniejącej bazy docelowej. Stara baza zostaje
-na miejscu. Po przełączeniu usług bieżące pomiary trafiają do nowej lokalizacji.
-
-### Usługi systemd
-
-```bash
-sudo install -m 0644 temperature.service temperature-api.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now temperature.service temperature-api.service
+~~~bash
+bash apply-config.sh --init
 systemctl status temperature.service temperature-api.service --no-pager
-curl -fsS http://127.0.0.1:8000/station/summary
-```
+curl -fsS http://127.0.0.1:8000/api/v1/health
+~~~
 
-Dashboard otworzysz pod `http://pizerow.local:8000/` lub adresem IP Raspberry
-na porcie 8000. API jest przeznaczone do zaufanej sieci lokalnej.
+Opcja --init pozwala utworzyć pustą bazę podczas pierwszej instalacji.
+Przy istniejącej bazie używaj domyślnego trybu apply-config.sh, który wymaga
+obecności pliku. Dashboard jest dostępny pod adresem np.
+http://pizerow.local:8000/ lub adresem IP Raspberry Pi. API jest przeznaczone
+do zaufanej sieci lokalnej. Do dostępu wyłącznie z Raspberry ustaw api.host
+na 127.0.0.1.
 
-Jeśli jednostki były wcześniej uruchamiane z innego konta, zatrzymaj obie
-usługi przed wymianą plików jednostek. Po `daemon-reload` uruchom je ponownie.
-Systemd dostosuje własność domyślnego katalogu `/var/lib/iot-sensors` przy
-starcie. Przy własnej ścieżce bazy nadaj kontu `admin` dostęp do danych
-przed uruchomieniem usług.
+## Pierwsze wdrożenie na działającej stacji v4
 
-### Własna lokalizacja bazy
+1. Opublikuj gotowy commit ze swojego komputera. Tej samej gałęzi użyj
+   na wszystkich stacjach.
 
-Aby zmienić ścieżkę, wpisz w `/etc/iot-sensors.env` na przykład
-`IOT_DB_PATH=/srv/iot-data/temperature.db`. Zastosują ją obie usługi oraz
-backup i migracja wykonywane przez `upgrade.sh`. Wskaż ścieżkę bezwzględną
-poza checkoutem i zapewnij użytkownikowi `admin` zapis do katalogu
-i pliku bazy. Przy ręcznym uruchamianiu `schema.py` przekaż tę samą
-zmienną, np. `IOT_DB_PATH=/srv/iot-data/temperature.db /usr/bin/python3 schema.py --existing`.
-Przy pierwszym tworzeniu bazy pomiń `--existing`. Przy imporcie użyj
-`--import-from`.
+   ~~~bash
+   git push -u origin refactor/configurable-sensor-station
+   ~~~
 
-## Aktualizacja w miejscu
+   Na Raspberry zaloguj się jako admin, sprawdź stan checkoutu i zanotuj
+   poprzednią gałąź. Zachowaj lokalny legacy_v3.py, jeśli używasz jego tras.
 
-Po zainstalowaniu nowych jednostek uruchamiaj aktualizację z konta `admin`,
-które jest właścicielem checkoutu i ma dostęp do `sudo`. Checkout powinien być czysty, gałąź powinna
-śledzić zdalną gałąź, a obie usługi powinny działać.
+   ~~~bash
+   cd /opt/IoT_home_sensors
+   git status --short --branch
+   git branch --show-current
+   git rev-parse HEAD
+   systemctl is-enabled temperature.service temperature-api.service temperature-display.service
+   systemctl is-active temperature.service temperature-api.service temperature-display.service
+   ~~~
 
-```bash
-cd /opt/IoT_home_sensors
-bash upgrade.sh
-```
+2. Zainstaluj nowe zależności i wykonaj kopię jeszcze starym kodem.
+   Jeżeli /etc/iot-sensors.env ustawiało IOT_DB_PATH, wpisz tę samą
+   bezwzględną ścieżkę w zmiennej db. Domyślna wartość znajduje się poniżej.
 
-Skrypt zatrzymuje obie usługi, tworzy sprawdzony backup SQLite w osobnym
-katalogu `/var/lib/iot-sensors/backup-*` i wykonuje `git pull --ff-only`.
-Następnie uruchamia migrację, restartuje usługi i sprawdza dashboard, API
-historii oraz świeży pomiar BH1750. Zmiany w dostarczonych plikach jednostek
-instaluj osobno przez `install` i `systemctl daemon-reload`.
+   ~~~bash
+   sudo apt install python3-pydantic python3-yaml tzdata
+   db=/var/lib/iot-sensors/temperature.db
+   snapshot=$(mktemp -d /var/lib/iot-sensors/pre-refactor-XXXXXXXX)
+   git rev-parse HEAD > "$snapshot/commit"
+   git branch --show-current > "$snapshot/branch"
+   IOT_DB_PATH="$db" /usr/bin/python3 schema.py --backup "$snapshot/temperature.db"
+   printf '%s\n' "$snapshot"
+   ~~~
 
-Jeśli któryś krok się nie powiedzie, skrypt cofa checkout do commita sprzed
-aktualizacji i uruchamia poprzedni kod z bieżącą bazą. Migracja jest wykonywana
-w transakcji i tylko uzupełnia schemat. Dzięki temu wcześniejszy kod może
-użyć tej samej bazy, a pomiary zapisane po restarcie pozostają dostępne.
-Przyszłe migracje używane z tym skryptem muszą zachować tę kompatybilność.
-Backup SQLite służy do ręcznego odzyskiwania danych. Automatyczny rollback
-dotyczy tylko wersji wdrożonych już w `/opt/IoT_home_sensors`.
+3. Pobierz wspólną gałąź i przełącz checkout na nią. Gdy gałąź istnieje tylko
+   w origin, git switch utworzy lokalną gałąź śledzącą.
 
-```bash
-journalctl -u temperature.service -u temperature-api.service -n 40 --no-pager
-```
+   ~~~bash
+   git fetch origin
+   git switch refactor/configurable-sensor-station
+   sudo install -d -o root -g "$(id -gn admin)" -m 0750 /etc/iot-sensors
+   ~~~
 
-### Opcjonalne trasy z `legacy_v3.py`
+   Jeżeli nie masz jeszcze lokalnego YAML, wybierz jeden profil. Dla stacji na
+   poddaszu użyj configs/attic.yaml. Dla dotychczasowego stanowiska ze wszystkimi
+   czujnikami użyj configs/development.yaml i zainstaluj zależności OLED.
 
-Dashboard i trasy opisane poniżej działają z samego repozytorium.
-Jeżeli masz lokalny `legacy_v3.py` i korzystasz z jego dodatkowych tras,
-zachowaj osobną kopię pliku. API wciąż dołącza jego trasy z pliku obok
-`api.py`, o ile ich ścieżki nie kolidują z wbudowanymi trasami. Przed
-przeniesieniem lokalnego modułu sprawdź jego odwołania do plików i ustaw
-odczyt bazy przez `config.db_path()`. Repozytorium nie zawiera implementacji
-tego modułu.
+   ~~~bash
+   if ! sudo test -e /etc/iot-sensors/config.yaml; then
+     sudo install -m 0640 -o root -g "$(id -gn admin)" configs/attic.yaml /etc/iot-sensors/config.yaml
+   fi
+   sudoedit /etc/iot-sensors/config.yaml
+   /usr/bin/python3 config.py --validate
+   ~~~
 
-## Opcjonalny wyświetlacz OLED
+   Ustaw storage.database na ścieżkę z kroku 2. Zachowaj device.id: pizerow
+   i identyfikatory lm75a, aht20, bmp280, bh1750 dla dotychczasowych instancji.
+   Pole name możesz zmienić dowolnie. Sprawdź display.enabled i magistrale.
+   Na czas przejścia możesz zostawić stary IOT_DB_PATH w pliku środowiska,
+   aby stary kod po ewentualnym rollbacku korzystał z właściwej bazy.
 
-`temperature-display.service` jest domyślnie wyłączona. Wyświetlacz SSD1306
-128×64 pod adresem `0x3C` pobiera pomiary z lokalnego API. Rejestrator i API
-działają niezależnie od ekranu.
+4. Zastosuj konfigurację. Skrypt zapisze drugi backup SQLite, zapisze stan
+   trzech jednostek systemd, wykona migrację i wystartuje aktywne komponenty.
 
-```bash
-sudo apt install python3-luma.oled python3-pil fonts-dejavu-core i2c-tools
-```
+   ~~~bash
+   bash apply-config.sh
+   curl -fsS http://127.0.0.1:8000/api/v1/device
+   curl -fsS http://127.0.0.1:8000/api/v1/health
+   journalctl -u temperature.service -u temperature-api.service -u temperature-display.service -n 40 --no-pager
+   ~~~
 
-Na Pi Zero W dodaj poniższą linię w sekcji `[all]` pliku
-`/boot/firmware/config.txt`. Tworzy programową magistralę `/dev/i2c-3`
-dla OLED. Czujniki nadal korzystają z I²C-1.
+   Polecenia curl dotyczą profilu z włączonym API na domyślnym porcie.
+   Otwórz dashboard i wybierz zakres, który obejmuje dane sprzed migracji.
+
+5. Gdy pierwsze przełączenie nie powiedzie się, zanotuj ścieżkę kopii jednostek
+   wypisaną przez apply-config.sh. Gdy skrypt zakończył się błędem, próbuje je
+   przywrócić. Wróć do poprzedniego checkoutu przez git switch "$(cat
+   "$snapshot/branch")" i sprawdź commit z pliku "$snapshot/commit". Jeżeli
+   jednostki wymagają ręcznego przywrócenia, skorzystaj z procedury rollbacku
+   poniżej. Zrestartuj jednostki, które działały przed migracją. Stary kod
+   nadal odczytuje pomiary w dotychczasowym formacie.
+
+### Baza ze starszej instalacji poza /var/lib
+
+Jeżeli stara baza znajduje się np. pod /home/admin/temperature/temperature.db,
+ustaw w YAML docelową ścieżkę, przygotuj jej katalog i po zatrzymaniu starego
+rejestratora wykonaj import. Import kopiuje także zatwierdzone dane z WAL
+i odmawia nadpisania pliku docelowego.
+
+~~~bash
+sudo install -d -o admin -g "$(id -gn admin)" -m 0750 /var/lib/iot-sensors
+sudo systemctl stop temperature.service
+/usr/bin/python3 schema.py --import-from /home/admin/temperature/temperature.db
+bash apply-config.sh
+~~~
+
+## Konfiguracja YAML
+
+Priorytet ścieżek to jawne --config w config.py i schema.py, potem
+IOT_CONFIG_PATH, a na końcu /etc/iot-sensors/config.yaml. Procesy wczytują
+konfigurację przy starcie. Dla usług systemd i obu skryptów wdrożenia
+alternatywną ścieżkę można ustawić w /etc/iot-sensors.env przez
+IOT_CONFIG_PATH=/bezwzgledna/sciezka/config.yaml. Przy ręcznym uruchamianiu
+Pythona ustaw tę zmienną samodzielnie. Ścieżka do bazy jest w storage.database.
+
+~~~bash
+/usr/bin/python3 config.py --validate
+/usr/bin/python3 config.py --validate --config configs/attic.yaml
+IOT_CONFIG_PATH="$PWD/configs/minimal.yaml" /usr/bin/python3 config.py --enabled-services
+~~~
+
+Walidacja sprawdza składnię, zależności i konfigurację adresów bez odczytów
+I²C. Adres zapisany jako 0x38 albo 56 jest liczbą, więc wpisz go bez cudzysłowu.
+Walidator odrzuca zduplikowane klucze i nieznane pola.
+
+| Pole | Domyślna wartość i zasady |
+| --- | --- |
+| config_version | Wymagane. Liczba 1. |
+| device.id | Wymagany. Stały identyfikator stacji. Małe litery ASCII, cyfry, później także myślnik i podkreślenie. Do 64 znaków. |
+| device.name, device.location | Wymagane nazwy widoczne na dashboardzie. Do 128 znaków. |
+| device.timezone | Europe/Warsaw. Nazwa strefy IANA używana do wyświetlania czasu. Zapis zawsze w UTC. |
+| storage.database | /var/lib/iot-sensors/temperature.db. Bezwzględna ścieżka pliku poza checkoutem. |
+| measurement.interval_seconds | 10. Czas od początku jednego cyklu do początku następnego, o ile odczyty mieszczą się w interwale. |
+| measurement.stale_after_seconds | 90. Musi być większe od interval_seconds. Oba pola przyjmują całkowite sekundy od 1 do 86400. |
+| sensors | Pusta mapa. Jej klucze są identyfikatorami poszczególnych instancji i mają tę samą składnię co device.id. |
+| sensors.<id>.enabled | true. Wyłączony czujnik nie otwiera I²C i nie dodaje kanałów. |
+| sensors.<id>.type, name | Wymagane. Sterowniki lm75a, aht20, bmp280, bh1750. Nazwa służy do wyświetlania. |
+| sensors.<id>.bus, address | Wymagane. Numer magistrali 0–65535 i adres 7-bitowy z zakresu 0x08–0x77. Dwa aktywne elementy, w tym OLED, nie mogą mieć tego samego adresu na tej samej magistrali. |
+| sources | Pusta mapa. Wspierane klucze to temperature, humidity, pressure, illuminance. Wartość musi wskazywać aktywną instancję obsługującą daną metrykę. |
+| api.enabled, host, port | true, 0.0.0.0, 8000. Host to adres IPv4 lub IPv6, a port należy do zakresu 1–65535. |
+| dashboard.enabled, refresh_seconds | true, 30 (1–86400 s). Dashboard wymaga aktywnego API. |
+| dashboard.history | Lista z parami hours/window_minutes. Domyślnie 1/1, 6/1, 12/1, 24/5, 48/5, 168/30. Zakres hours to 1–168, a window_minutes to 1–60. Zakresy godzin na liście muszą być unikalne. |
+| calculations.dew_point.enabled, calculations.absolute_humidity.enabled | false. Oba wymagają źródeł temperature i humidity. |
+| calculations.pressure_trend.enabled, window_hours | false, 6 (1–168 h). Trend wymaga źródła pressure. |
+| display.enabled, driver, bus, address | false, ssd1306, 3, 0x3C. OLED wymaga włączonego API. |
+| display.width, height, refresh_seconds | 128, 64, 10 (1–86400 s). Układ B obsługuje ekran 128×64. Wiersze korzystają ze źródeł temperature, humidity i pressure. |
+| logging.level | INFO. Dopuszczalne DEBUG, INFO, WARNING, ERROR, CRITICAL. |
+
+Jeżeli nie ustawisz źródła metryki, dashboard wyróżni pierwszą aktywną
+instancję z daną metryką. OLED w polu bez źródła pokaże symbol braku wartości.
+Przy wyłączonym API ustaw też dashboard.enabled i display.enabled na false.
+
+| Profil | Aktywne czujniki | OLED | Obliczenia |
+| --- | --- | --- | --- |
+| configs/development.yaml i configs/config.example.yaml | LM75A, AHT20, BMP280, BH1750 | Tak | Punkt rosy, wilgotność bezwzględna, trend ciśnienia |
+| configs/attic.yaml | LM75A, AHT20, BMP280 | Tak | Punkt rosy, wilgotność bezwzględna, trend ciśnienia |
+| configs/minimal.yaml | AHT20 | Nie | Punkt rosy i wilgotność bezwzględna |
+
+API i dashboard są włączone w każdym przykładowym profilu. Dla nowej stacji
+ustaw własny stabilny device.id. Zmiana tego pola powoduje rejestrację
+oddzielnych kanałów. Stara historia pozostaje przypisana do starego urządzenia.
+Podobnie zmiana klucza instancji tworzy kanały pod nowym identyfikatorem.
+Dwie instancje tego samego sterownika wymagają różnych kluczy i różnych par
+magistrala–adres.
+
+## Magistrale I²C i ekran
+
+Włącz sprzętowe I²C przez sudo raspi-config, opcję Interface Options → I2C.
+Po włączeniu pojawi się /dev/i2c-1. Przykładowe adresy to LM75A 0x48,
+AHT20 0x38, BMP280 0x77, BH1750 0x23. Dobierz wartości do swoich modułów.
+Sprawdź połączenia przy wyłączonym zasilaniu. [Konfiguracja I²C na Raspberry Pi](https://www.raspberrypi.com/documentation/computers/configuration.html#enable-or-disable-i2c).
+
+Jeżeli używasz OLED, doinstaluj zależności.
+
+~~~bash
+sudo apt install python3-luma.oled python3-pil fonts-dejavu-core
+~~~
+
+Profile z OLED używają programowej magistrali I²C-3. W sekcji [all] pliku
+/boot/firmware/config.txt dodaj:
+
+~~~ini
+dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=23,i2c_gpio_scl=24
+~~~
+
+Dla tej nakładki SDA podłącz do BCM 23 (pin 16), SCL do BCM 24 (pin 18),
+GND do masy, a zgodny moduł 3,3 V do zasilania 3,3 V. Po restarcie sprawdź
+ls /dev/i2c-* i adres 0x3c przez sudo i2cdetect -y 3 przy zatrzymanym OLED.
 [Dokumentacja nakładek Raspberry Pi](https://github.com/raspberrypi/firmware/blob/master/boot/overlays/README).
 
-```ini
-dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=23,i2c_gpio_scl=24
-```
+OLED pokazuje dużą temperaturę, wilgotność z monochromatyczną kroplą i
+ciśnienie w hPa. Przy utracie API i po upływie stale_after_seconds pokazuje
+braki pomiarów. Zatrzymanie usługi wygasza ekran. Po awarii systemd ponawia
+uruchomienie OLED niezależnie od innych komponentów.
 
-Przy wyłączonym Raspberry podłącz SDA do BCM 23 (pin 16), SCL do BCM 24
-(pin 18), GND do masy, a zgodny moduł 3,3 V do zasilania 3,3 V. Po ponownym
-uruchomieniu Raspberry sprawdź, czy `sudo i2cdetect -y 3` pokazuje adres `3c`.
+## Usługi, aktualizacja i rollback
 
-Po udanej aktualizacji `upgrade.sh` instaluje plik jednostki i odświeża
-konfigurację systemd. To zachowuje dotychczasowe ustawienie włączenia usługi.
-Przy pierwszej instalacji możesz wykonać poniższe polecenia z katalogu
-`/opt/IoT_home_sensors`. Po aktualizacji wystarczy polecenie `enable --now`.
-
-```bash
-sudo install -m 0644 temperature-display.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now temperature-display.service
-journalctl -u temperature-display.service -n 40 --no-pager
-```
-
-Polecenie `sudo systemctl disable --now temperature-display.service`
-zatrzymuje usługę, wygasza ekran i wyłącza start po restarcie Raspberry.
-`upgrade.sh` restartuje OLED tylko wtedy, gdy jest włączony w systemd,
-po udanym sprawdzeniu głównych usług. Błąd instalacji lub restartu OLED
-nie powoduje rollbacku. Jeśli plik jednostki w `/etc/systemd/system` jest
-dowiązaniem symbolicznym, skrypt pomija aktualizację OLED, aby zachować
-lokalną konfigurację, w tym ewentualną maskę usługi.
-
-## Dane i wykresy
-
-| Kanał | Czujnik | Pomiar | Adres I²C |
-| --- | --- | --- | --- |
-| 1 | LM75A | Temperatura | `0x48` |
-| 2 | AHT20 | Temperatura | `0x38` |
-| 3 | AHT20 | Wilgotność względna (RH) | `0x38` |
-| 4 | BMP280 | Temperatura | `0x77` |
-| 5 | BMP280 | Ciśnienie | `0x77` |
-| 6 | BH1750 | Oświetlenie | `0x23` |
-
-| Temat | Szczegóły |
+| Jednostka | Warunek uruchomienia |
 | --- | --- |
-| Pomiar oświetlenia | BH1750 pracuje w trybie `0x20`. Po 200 ms odczytuje się wartość surową. Wynik w luksach to `RAW / 1,2`. Brak odczytu światła przy pracy ciągłej nie zatrzymuje innych pomiarów. |
-| `GET /station/summary` | Zwraca `rows` w kolejności kanałów, punkt rosy (`dew`) w °C, wilgotność bezwzględną (`absolute`) w g/m³ oraz trend ciśnienia (`slope`) w hPa/h. Punkt rosy obliczany jest wzorem Magnusa dla wody ze stałymi 17,62 i 243,12. Brakujące wyniki mają wartość `null`. |
-| Trend ciśnienia | Regresja liniowa średnich minutowych z ostatnich 6 h. Wymaga co najmniej 324 minut z danymi i co najmniej 354 min między pierwszą a ostatnią minutą z danymi. |
-| `GET /station/latest` | Zwraca listę sześciu elementów, po jednym na kanał. |
-| `GET /station/history` | Obsługuje `channel=2..6`, `hours=1..168` i opcjonalne `since` w minutach Unix. |
-| `GET /dashboard-minutes` | Zwraca historię kanału 1. |
-| `/docs` | Dokumentacja API. |
+| temperature.service | Co najmniej jeden aktywny czujnik |
+| temperature-api.service | api.enabled |
+| temperature-display.service | display.enabled |
 
-Wykresy korzystają z zamkniętych minut. Dla 1/6/12 h pokazują średnie
-minutowe, dla 24/48 h centrowane 5 minut, dla 168 h centrowane 30 minut
-(29 pełnych wag i dwie połówki). Okno maleje symetrycznie przy lukach
-i końcach zakresu. Statystyki uwzględniają liczebność surowych próbek.
-Ostatnie punkty mogą zmienić się po nadejściu kolejnych minut.
+Dashboard jest trasą / obsługiwaną przez API, gdy dashboard.enabled jest
+włączone. Po zmianie lokalnego YAML uruchom bash apply-config.sh. Do aktualizacji
+kodu uruchom bash upgrade.sh z czystego checkoutu i gałęzi śledzącej upstream.
 
-## Testy poza Raspberry
+Oba skrypty korzystają ze wspólnej blokady, zapisują kopię jednostek i bazy,
+migrują SQLite oraz instalują definicje usług. Upgrade pobiera kod przez
+git pull --ff-only i waliduje YAML również po przełączeniu wersji.
+Test końcowy sprawdza nowy zapis co najmniej jednego aktywnego czujnika
+i odpowiedzi włączonego API. Usterkę OLED skrypt zgłasza osobno.
+Skrypty pozostawiają lokalny YAML na dysku.
 
-    python3 -m pip install fastapi httpx
-    python3 -m unittest -v
-    node test_window.js
+Po błędzie upgrade.sh próbuje przywrócić poprzedni commit, definicje i stan
+usług. Kopia w /var/lib/iot-sensors/backup-* zawiera plik commit, definicje
+sprzed aktualizacji, stan włączenia i plik .active każdej działającej jednostki.
+Po błędzie apply-config.sh na dysku pozostaje edytowany YAML. Aby wrócić do
+poprzednich ustawień urządzenia, przywróć własną kopię YAML i uruchom
+apply-config.sh. Skrypt zgłosi również konflikt z aktywną usługą, jeśli
+jej definicja w /etc/systemd/system jest lokalnym dowiązaniem lub maską.
 
-Repozytorium powinno zawierać tylko źródła.
+Przy ręcznym rollbacku zatrzymaj te usługi, które istnieją. Przejdź do
+zapisanego commita, np. git switch --detach "$(cat "$backup_dir/commit")",
+lub przy pierwszym wdrożeniu przełącz poprzednią gałąź. Przywróć pliki
+*.service z katalogu kopii do /etc/systemd/system. Usuń plik jednostki, która
+nie istniała przed aktualizacją, po jej wyłączeniu przez systemctl disable.
+Wykonaj sudo systemctl daemon-reload. Na podstawie *.enabled przywróć włączenie
+przy starcie systemu i uruchom jednostki oznaczone plikami *.active.
+Przed następnym upgrade.sh przełącz się z odłączonego HEAD na gałąź z upstreamem.
+
+### Backup i historia
+
+Ręczny backup jako admin, przy aktywnych lub zatrzymanych usługach:
+
+~~~bash
+snapshot=$(mktemp -d /var/lib/iot-sensors/manual-XXXXXXXX)
+/usr/bin/python3 schema.py --backup "$snapshot/temperature.db"
+~~~
+
+Kopie są tworzone przez SQLite Backup API i weryfikowane przez PRAGMA quick_check.
+Rollback kodu zachowuje bieżącą bazę. Gdy konieczne jest odzyskanie danych,
+zatrzymaj wszystkie procesy korzystające z bazy i odłóż obok bieżący plik oraz
+jego pliki -wal i -shm, jeśli istnieją. Zaimportuj wybrany backup przez
+schema.py --import-from i zastosuj konfigurację przez apply-config.sh.
+
+Migracja zachowuje tabele, widok all_measurements i numery kanałów 1–6
+(LM75A temperatura, AHT20 temperatura i wilgotność, BMP280 temperatura
+i ciśnienie, BH1750 światło). Nowe kanały mają klucz urządzenia, instancji
+i metryki. Zmiana pola name lub wyłączenie sensora zachowuje dane historyczne.
+
+## API i wykres
+
+| Trasa | Wynik |
+| --- | --- |
+| GET /api/v1/device | Nazwa, lokalizacja, strefa, metryki i stan włączenia czujników oraz ustawienia widoku |
+| GET /api/v1/measurements/latest | Obiekt measurements według instancji oraz calculated z wynikami lub null |
+| GET /api/v1/measurements/history?sensor=aht20&metric=temperature&hours=24 | Historia zakończonych minut. Opcjonalne since w minutach Unix do pobierania przyrostowego. |
+| GET /api/v1/health | Status ok, partial, no_data lub critical (HTTP 503). Czujnik może mieć stan ok, partial, unavailable albo disabled. |
+| GET /station/latest, /station/summary | Zgodny format v4 z tablicą sześciu kanałów, mapowanych dla bieżącego urządzenia przez klucze lm75a, aht20, bmp280 i bh1750. |
+| GET /station/history?channel=6, /dashboard-minutes | Zgodna historia kanałów 2–6 oraz 1. |
+| /docs | Dokumentacja FastAPI |
+
+Historia minutowa zawiera wiersze [minuta Unix, średnia, liczba próbek, minimum,
+maksimum]. Dashboard używa centrowanego wygładzania z symetrycznym
+zmniejszaniem okna przy końcach i lukach. Parzyste okna mają połówkowe wagi
+na skrajach. Minimum i maksimum pochodzą z surowych próbek. Średnia
+uwzględnia liczbę próbek w każdej minucie.
+Różnice względem głównej temperatury są liczone dla pomiarów z tego samego cyklu.
+
+Obliczenia wilgotności używają wzoru Magnusa i aktualnych danych z tego samego
+cyklu. Trend ciśnienia to regresja liniowa średnich z minut. Dla 6 h wymaga
+co najmniej 324 minut z danymi i rozpiętości 354 min.
+API nadal dołącza dodatkowe trasy z opcjonalnego, lokalnego legacy_v3.py
+obok api.py, jeśli ich ścieżki są wolne. Kopię tego modułu trzymaj poza repozytorium.
+
+## Diagnostyka
+
+| Objaw | Co sprawdzić |
+| --- | --- |
+| Walidacja YAML kończy się błędem | Uruchom config.py --validate. Sprawdź ścieżkę, wcięcia, klucze, wielkość liter i zależności komponentów. |
+| Brak świeżych pomiarów | Sprawdź journalctl -u temperature.service. Po zatrzymaniu usługi sprawdź ls /dev/i2c-*, adresy, okablowanie i przetestuj aktywne czujniki poleceniem python3 main.py --probe. |
+| API zgłasza critical | Sprawdź dostęp użytkownika admin do katalogu i pliku bazy oraz wykonanie migracji. |
+| Ekran jest pusty lub pokazuje kreski | Sprawdź journalctl -u temperature-display.service, biblioteki OLED oraz stan i źródła w API. |
+| Historia dotychczasowej stacji wygląda na pustą | Porównaj storage.database i device.id z dotychczasowym wdrożeniem. Dla historycznych danych zachowaj klucze instancji i device.id: pizerow. |
+
+## Dodawanie sterownika i testy
+
+1. Utwórz moduł w sensors/ z klasą pochodną Sensor. Zaimplementuj initialize
+   i read. Zwróć słownik, którego klucze to metryki, i zgłaszaj OSError
+   lub ValueError, kiedy odczyt się nie powiedzie.
+2. Dodaj klasę i obsługiwane metryki do DRIVERS w sensors/registry.py.
+   Nowy kanał powstanie po dodaniu instancji do YAML i wykonaniu migracji.
+3. Dodaj test z atrapą I²C i przykładową ramką danych od producenta.
+
+Testy na komputerze deweloperskim (Python 3.11+, SQLite 3.38+).
+
+~~~bash
+python -m pip install "pydantic>=2,<3" pyyaml fastapi httpx tzdata
+python -m unittest -v
+node test_window.js
+node tests/test_dashboard.js
+~~~
+
+Pakiet tzdata zapewnia strefy IANA na Windows. Node.js, httpx i atrapy sprzętu
+są potrzebne do testów poza stacją.

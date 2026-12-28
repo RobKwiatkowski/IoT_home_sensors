@@ -1,11 +1,14 @@
 [Unit]
 Description=IoT home sensors OLED display
+After=temperature-api.service
 
 [Service]
 Type=exec
 User=admin
 SupplementaryGroups=i2c
 WorkingDirectory=/opt/IoT_home_sensors
+EnvironmentFile=-/etc/iot-sensors.env
+ExecCondition=/usr/bin/python3 /opt/IoT_home_sensors/config.py --service-enabled temperature-display.service
 ExecStart=/usr/bin/python3 -u /opt/IoT_home_sensors/oled_display.py
 Restart=on-failure
 RestartSec=5s

@@ -1,41 +1,45 @@
-"""OLED 128x64, wariant B. Uruchom przez python3 oled_display.py."""
+"""Opcjonalny wyświetlacz SSD1306, układ B (128 × 64)."""
 import json
+import logging
 import math
 import signal
 import time
-from datetime import datetime
 from functools import lru_cache
 from threading import Event
-from urllib.request import urlopen
-from PIL import Image, ImageDraw, ImageFont
+from urllib.request import ProxyHandler, build_opener
 
-URL = 'http://127.0.0.1:8000/station/summary'
+from config import load_config, setup_logging
+from database import is_fresh
+
+log = logging.getLogger(__name__)
 
 
-def readings():
-    with urlopen(URL, timeout=5) as response:
-        rows = json.load(response)['rows']
-    now = time.time()
+def readings(config, opener, now=None):
+    with opener.open(config.api.local_url + "/api/v1/measurements/latest", timeout=5) as response:
+        measurements = json.load(response)["measurements"]
+    now = time.time() if now is None else now
 
-    def value(index, low, high):
-        try:
-            stamp, v = rows[index]
-            age = now - datetime.fromisoformat(stamp).timestamp()
-            if -5 <= age < 90 and math.isfinite(v) and low <= v <= high:
-                return v
-        except (ValueError, TypeError, IndexError, KeyError, OverflowError):
-            pass
+    def value(metric, low, high):
+        row = measurements.get(config.sources.get(metric), {})
+        reading = row.get(metric)
+        if (isinstance(reading, (int, float)) and math.isfinite(reading) and low <= reading <= high
+                and is_fresh(row.get("timestamp"), now, config.measurement.stale_after_seconds)):
+            return reading
         return None
 
-    return value(1, -50, 125), value(2, 0, 100), value(4, 300, 1100)
+    return value("temperature", -50, 125), value("humidity", 0, 100), value("pressure", 300, 1100)
 
 
 @lru_cache(maxsize=24)
 def font(size):
+    from PIL import ImageFont
+
     return ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', size)
 
 
 def frame(temp, humidity, pressure):
+    from PIL import Image, ImageDraw
+
     image = Image.new('1', (128, 64))
     draw = ImageDraw.Draw(image)
 
@@ -65,35 +69,45 @@ def frame(temp, humidity, pressure):
 
 
 def main():
-    """Wyświetlaj pomiary i wygaszaj ekran przy zatrzymaniu usługi."""
+    config = load_config()
+    setup_logging(config)
+    display = config.display
+    if not display.enabled:
+        return
+
     from luma.core.interface.serial import i2c
     from luma.oled.device import ssd1306
 
     stopped = Event()
 
     def stop(signum, frame):
-        """Poproś pętlę o zakończenie po SIGTERM."""
         stopped.set()
 
     signal.signal(signal.SIGTERM, stop)
-    device = ssd1306(i2c(port=3, address=0x3C), width=128, height=64)
+    signal.signal(signal.SIGINT, stop)
+    opener = build_opener(ProxyHandler({}))
+    device = ssd1306(i2c(port=display.bus, address=display.address),
+                     width=display.width, height=display.height)
     last = None
+    last_error = -math.inf
     try:
         while not stopped.is_set():
             try:
-                values = readings()
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                print('API:', error, flush=True)
+                values = readings(config, opener)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                now = time.monotonic()
+                if now - last_error >= 60:
+                    log.warning("API: %s", error)
+                    last_error = now
                 values = (None, None, None)
             if stopped.is_set():
                 break
             image = frame(*values)
-            if image.tobytes() != last:
+            pixels = image.tobytes()
+            if pixels != last:
                 device.display(image)
-                last = image.tobytes()
-            stopped.wait(10)
-    except KeyboardInterrupt:
-        pass
+                last = pixels
+            stopped.wait(display.refresh_seconds)
     finally:
         try:
             device.clear()
@@ -101,5 +115,5 @@ def main():
             device.hide()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

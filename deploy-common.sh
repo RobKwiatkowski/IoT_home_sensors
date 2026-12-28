@@ -1,0 +1,175 @@
+#!/bin/bash
+
+repo=/opt/IoT_home_sensors
+units=(temperature.service temperature-api.service temperature-display.service)
+oled=temperature-display.service
+
+as_service() {
+  sudo systemd-run --quiet --wait --pipe --collect \
+    --property=User=admin --property=UMask=0077 \
+    --property=EnvironmentFile=-/etc/iot-sensors.env \
+    --property=StateDirectory=iot-sensors --property=StateDirectoryMode=0750 \
+    --working-directory="$repo" "$@"
+}
+
+prepare_deploy() {
+  if [[ "$(id -un)" != admin ]]; then
+    echo "Uruchom skrypt z konta admin, bez sudo przed bash." >&2
+    exit 1
+  fi
+  cd "$repo"
+  [[ "$(git rev-parse --show-toplevel)" == "$repo" ]]
+  exec 9>"$(git rev-parse --absolute-git-dir)/iot-sensors-upgrade.lock"
+  flock -n 9 || { echo "Trwa inne wdrożenie." >&2; exit 1; }
+  previous=$(git rev-parse HEAD)
+  previous_branch=$(git symbolic-ref --quiet HEAD || true)
+  sudo -v
+  as_service /usr/bin/python3 config.py --validate
+}
+
+snapshot() {
+  backup_dir=$(as_service /usr/bin/mktemp -d /var/lib/iot-sensors/backup-XXXXXXXX)
+  printf '%s\n' "$previous" > "$backup_dir/commit"
+  for unit in "${units[@]}"; do
+    local target="/etc/systemd/system/$unit"
+    systemctl is-enabled "$unit" > "$backup_dir/$unit.enabled" 2>/dev/null || true
+    if systemctl is-active --quiet "$unit"; then
+      touch "$backup_dir/$unit.active"
+    fi
+    if [[ -e "$target" || -L "$target" ]]; then
+      sudo cp -a -- "$target" "$backup_dir/$unit"
+    fi
+  done
+  echo "Kopia jednostek i commit $previous w $backup_dir"
+}
+
+stop_units() {
+  local unit result=0
+  for unit in "${units[@]}"; do
+    if [[ "$(systemctl show -p LoadState --value "$unit")" != not-found ]]; then
+      sudo systemctl stop "$unit" || result=1
+    fi
+  done
+  return "$result"
+}
+
+recover() {
+  local status=$1 ok=true
+  trap - EXIT
+  trap '' HUP INT TERM
+  (( status != 0 )) || return
+  echo "Wdrożenie przerwane. Przywracam stan sprzed wdrożenia." >&2
+  stop_units || ok=false
+  if [[ "$(git rev-parse HEAD)" != "$previous" ]]; then
+    if [[ "$(git symbolic-ref --quiet HEAD || true)" == "$previous_branch" ]]; then
+      git reset --keep "$previous" || ok=false
+    else
+      ok=false
+    fi
+  fi
+  if [[ -f "$backup_dir/units-changed" ]]; then
+    local target unit
+    for unit in "${units[@]}"; do
+      target="/etc/systemd/system/$unit"
+      if [[ -f "$backup_dir/$unit.installed" ]]; then
+        sudo systemctl disable --now "$unit" || ok=false
+        sudo rm -f -- "$target" || ok=false
+        if [[ -e "$backup_dir/$unit" || -L "$backup_dir/$unit" ]]; then
+          sudo cp -a -- "$backup_dir/$unit" "$target" || ok=false
+        fi
+      fi
+    done
+    sudo systemctl daemon-reload || ok=false
+    for unit in "${units[@]}"; do
+      case "$(cat "$backup_dir/$unit.enabled")" in
+        enabled) sudo systemctl enable "$unit" || ok=false ;;
+        enabled-runtime) sudo systemctl --runtime enable "$unit" || ok=false ;;
+      esac
+    done
+  fi
+  for unit in "${units[@]}"; do
+    if [[ -f "$backup_dir/$unit.active" ]]; then
+      sudo systemctl start "$unit" || ok=false
+      systemctl is-active --quiet "$unit" || ok=false
+    fi
+  done
+  if [[ "$ok" == true ]]; then
+    echo "Przywrócono commit $previous i poprzednie usługi." >&2
+  else
+    echo "Rollback niepełny. Sprawdź usługi i kopię w $backup_dir." >&2
+  fi
+  exit "$status"
+}
+
+begin_changes() {
+  snapshot
+  trap 'recover "$?"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  stop_units
+}
+
+backup_database() {
+  local mode=$1
+  as_service /usr/bin/python3 -c '
+from config import load_config
+from pathlib import Path
+from schema import copy_database
+from sys import argv
+
+source = load_config().storage.path
+if source.exists() or argv[1] == "--existing":
+    copy_database(source, Path(argv[2]))
+    print(f"Backup SQLite: {argv[2]}")
+' "$mode" "$backup_dir/temperature.db"
+}
+
+apply_services() {
+  local enabled unit target cutoff
+  enabled=$(as_service /usr/bin/python3 config.py --enabled-services)
+  for unit in "${units[@]}"; do
+    target="/etc/systemd/system/$unit"
+    if [[ -L "$target" && $'\n'"$enabled"$'\n' == *$'\n'"$unit"$'\n'* ]]; then
+      echo "Aktywna jednostka $unit ma lokalne dowiązanie w $target." >&2
+      return 1
+    fi
+  done
+  touch "$backup_dir/units-changed"
+  for unit in "${units[@]}"; do
+    target="/etc/systemd/system/$unit"
+    [[ ! -L "$target" ]] || continue
+    touch "$backup_dir/$unit.installed"
+    sudo install -m 0644 "$repo/services/$unit" "$target"
+  done
+  sudo systemctl daemon-reload
+  cutoff=$(date +%s)
+  for unit in "${units[@]}"; do
+    if [[ $'\n'"$enabled"$'\n' == *$'\n'"$unit"$'\n'* ]]; then
+      if [[ "$unit" == "$oled" ]]; then
+        sudo systemctl enable --now "$unit" || echo "Sprawdź start opcjonalnej usługi $unit." >&2
+      else
+        sudo systemctl enable --now "$unit"
+      fi
+    elif [[ ! -L "/etc/systemd/system/$unit" ]]; then
+      sudo systemctl disable "$unit"
+      sudo systemctl --runtime disable "$unit"
+    fi
+  done
+  as_service /usr/bin/python3 deployment_check.py --since "$cutoff"
+  for unit in "${units[@]}"; do
+    if [[ $'\n'"$enabled"$'\n' == *$'\n'"$unit"$'\n'* ]]; then
+      if [[ "$unit" == "$oled" ]]; then
+        systemctl is-active --quiet "$unit" || echo "OLED niedostępny. Sprawdź journalctl -u $unit." >&2
+      else
+        systemctl is-active --quiet "$unit"
+      fi
+    fi
+  done
+  :
+}
+
+finish_deploy() {
+  trap - EXIT HUP INT TERM
+  echo "Wdrożenie zakończone. Commit: $(git rev-parse HEAD)"
+}

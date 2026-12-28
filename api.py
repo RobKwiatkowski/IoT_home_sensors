@@ -1,112 +1,218 @@
-from contextlib import closing
-from datetime import datetime, timezone
-from math import log, exp
-from statistics import linear_regression
+"""API jednej stacji oraz opcjonalny dashboard."""
+import logging
 import sqlite3
+import time
+from contextlib import asynccontextmanager, closing
+from typing import Annotated
 
-from fastapi import FastAPI, Query
-from fastapi.responses import FileResponse
-from config import APP_DIR, db_path
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
 
-app = FastAPI(title="pizerow", version="4.0")
+from calculations import calculate
+from config import APP_DIR, Config, load_config
+from database import (
+    LEGACY_CHANNELS, channels, configured_metrics, connect, is_fresh, latest, minute_rows, timestamp,
+)
+from sensors.registry import DRIVERS
 
-
-def get_connection():
-    """Otwórz połączenie z bazą SQLite w trybie tylko do odczytu."""
-    return sqlite3.connect(db_path().as_uri() + "?mode=ro", uri=True, timeout=10)
-
-
-@app.get("/", include_in_schema=False)
-def dashboard():
-    """Zwróć stronę główną stacji bez zapisywania jej w pamięci podręcznej."""
-    return FileResponse(APP_DIR / "index.html", headers={"Cache-Control":"no-store"})
-
+log = logging.getLogger(__name__)
+router = APIRouter()
 
 
-# UI 4.0
-from fastapi.responses import JSONResponse
-
-@app.get('/station/latest')
-def station_latest():
-    """Zwróć ostatni odczyt każdego z sześciu kanałów lub None przy braku danych."""
-    with closing(get_connection()) as db:
-        db.execute('BEGIN')
-        result = []
-        for i in range(1,7):
-            row = (db.execute('SELECT timestamp,temperature FROM measurements ORDER BY id DESC LIMIT 1')
-                   if i==1 else db.execute('SELECT timestamp,value FROM sensor_values WHERE channel_id=? ORDER BY timestamp DESC LIMIT 1',(i,))).fetchone()
-            result.append(list(row) if row else None)
-        return result
+def get_config(request: Request):
+    return request.app.state.config
 
 
-@app.get('/station/history')
-def station_history(channel:int=Query(...,ge=2,le=6),hours:int=Query(1,ge=1,le=168),since:int=Query(0,ge=0)):
-    """Zwróć statystyki z pełnych minut dla wybranego kanału od 2 do 6."""
-    end=int(datetime.now(timezone.utc).timestamp())//60
-    start=max(end-60*hours-4,min(since,end))
-    def iso(t):
-        """Zamień minuty Unix na znacznik czasu ISO 8601 w UTC."""
-        return datetime.fromtimestamp(t*60,timezone.utc).isoformat(timespec='seconds')
-    with closing(get_connection()) as db:
-        rows=db.execute("""SELECT unixepoch(timestamp)/60 AS m,avg(value),count(*),min(value),max(value)
-          FROM sensor_values WHERE channel_id=? AND timestamp>=? AND timestamp<?
-          GROUP BY m ORDER BY m""",(channel,iso(start),iso(end)))
-        return JSONResponse(dict(start=start,end=end,rows=[list(r) for r in rows]))
-
-@app.get("/dashboard-minutes")
-def minutes(hours:int=Query(1,ge=1,le=168), since:int=Query(0,ge=0)):
-    """Zwróć statystyki temperatury LM75A z pełnych minut."""
-    end=int(datetime.now(timezone.utc).timestamp())//60
-    start=max(end-60*hours,min(since,end))
-    with closing(get_connection()) as db:
-        rows=db.execute("""SELECT unixepoch(timestamp)/60 AS m,avg(temperature),count(*),
-            min(temperature),max(temperature) FROM measurements
-            WHERE timestamp>=? AND timestamp<? GROUP BY m ORDER BY m""",
-            (iso_seconds(start*60),iso_seconds(end*60)))
-        return JSONResponse(dict(start=start,end=end,rows=[list(r) for r in rows]))
+Settings = Annotated[Config, Depends(get_config)]
 
 
-def iso_seconds(t):
-    """Zamień sekundy Unix na znacznik czasu ISO 8601 w UTC."""
-    return datetime.fromtimestamp(t,timezone.utc).isoformat(timespec="seconds")
+def device_metadata(config):
+    metadata = config.device.model_dump()
+    metadata["sensors"] = [
+        {"id": key, "type": sensor.type, "name": sensor.name, "enabled": sensor.enabled,
+         "metrics": list(DRIVERS[sensor.type].metrics)}
+        for key, sensor in config.sensors.items()
+    ]
+    metadata["sources"] = config.sources
+    metadata["stale_after_seconds"] = config.measurement.stale_after_seconds
+    metadata["dashboard"] = {
+        "refresh_seconds": config.dashboard.refresh_seconds,
+        "history": [item.model_dump() for item in config.dashboard.history],
+    }
+    metadata["calculations"] = config.calculations.model_dump()
+    return metadata
 
 
-def derived(t, rh):
-    """Oblicz punkt rosy w °C i wilgotność bezwzględną w g/m³."""
-    if not 0 <= rh <= 100:
-        return None, None
-    if rh == 0:
-        return None, 0
-    g = log(rh/100) + 17.62*t/(243.12+t)
-    return 243.12*g/(17.62-g), 216.7*6.112*exp(g)/(273.15+t)
+def read_measurements(config, db, registered):
+    result = {}
+    for key, sensor in config.active_sensors.items():
+        rows = {}
+        for metric in DRIVERS[sensor.type].metrics:
+            row = latest(db, registered.get((key, metric)))
+            if row is not None:
+                rows[metric] = row
+        if rows:
+            stamp = max((row[0] for row in rows.values()), key=timestamp)
+            result[key] = {"timestamp": stamp, **{m: r[1] for m, r in rows.items() if r[0] == stamp}}
+        else:
+            result[key] = {"timestamp": None}
+    return result
 
 
-def trend(db, now):
-    """Oszacuj zmianę ciśnienia w hPa/h na podstawie ostatnich 6 godzin."""
-    rows = db.execute("""SELECT unixepoch(timestamp)/60 AS m, avg(value)
-        FROM sensor_values WHERE channel_id=5 AND timestamp BETWEEN ? AND ?
-        GROUP BY m ORDER BY m""", (iso_seconds(now-21600),iso_seconds(now))).fetchall()
-    if len(rows)<324 or rows[-1][0]-rows[0][0]<354:
-        return None
-    return linear_regression([(m-rows[0][0])/60 for m,_ in rows],
-                             [v for _,v in rows]).slope
+@router.get("/", include_in_schema=False)
+def dashboard(config: Settings):
+    if not config.dashboard.enabled:
+        raise HTTPException(404, "Dashboard jest wyłączony")
+    return FileResponse(APP_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
 
-@app.get("/station/summary")
-def summary():
-    """Zwróć najnowsze odczyty, punkt rosy, wilgotność bezwzględną i trend ciśnienia."""
-    rows = station_latest()
-    dew = absolute = None
-    a,b = rows[1:3]
-    if a and b and a[0]==b[0]:
-        dew, absolute = derived(a[1],b[1])
-    with closing(get_connection()) as db:
-        slope = trend(db, int(datetime.now(timezone.utc).timestamp()))
-    return dict(rows=rows,dew=dew,absolute=absolute,slope=slope)
+@router.get("/api/v1/device")
+def device(config: Settings):
+    return device_metadata(config)
 
 
-# Zachowaj pozostałe trasy z lokalnej instalacji v3.
-if (APP_DIR / "legacy_v3.py").is_file():
-    from legacy_v3 import app as previous
-    paths = {r.path for r in app.routes}
-    app.router.routes.extend(r for r in previous.routes if r.path not in paths)
+@router.get("/api/v1/measurements/latest")
+def measurements_latest(config: Settings):
+    with closing(connect(config)) as db:
+        db.execute("BEGIN")
+        registered = channels(db, config.device.id)
+        measurements = read_measurements(config, db, registered)
+        calculated = calculate(config, db, registered, measurements, time.time())
+    return dict(device_id=config.device.id, measurements=measurements, calculated=calculated)
+
+
+def history(db, channel, hours, since, margin=0):
+    end = int(time.time()) // 60
+    start = max(end - 60 * hours - margin, min(since, end))
+    return dict(start=start, end=end, rows=minute_rows(db, channel, start * 60, end * 60))
+
+
+@router.get("/api/v1/measurements/history")
+def measurements_history(config: Settings, sensor: str, metric: str,
+                         hours: int = Query(1, ge=1, le=168), since: int = Query(0, ge=0)):
+    with closing(connect(config)) as db:
+        channel = channels(db, config.device.id).get((sensor, metric))
+        configured = config.sensors.get(sensor)
+        if channel is None and (configured is None or metric not in DRIVERS[configured.type].metrics):
+            raise HTTPException(404, "Nieznany kanał")
+        return {
+            "device_id": config.device.id, "sensor": sensor, "metric": metric,
+            **history(db, channel, hours, since),
+        }
+
+
+@router.get("/api/v1/health")
+def health(config: Settings):
+    try:
+        with closing(connect(config)) as db:
+            db.execute("BEGIN")
+            db.execute("SELECT timestamp, device_id, sensor, metric, value, unit FROM all_measurements LIMIT 0")
+            registered = channels(db, config.device.id)
+            if not set(configured_metrics(config)) <= registered.keys():
+                raise ValueError("Brak kanałów dla aktywnych czujników. Wykonaj migrację SQLite.")
+            measurements = read_measurements(config, db, registered)
+    except (sqlite3.Error, ValueError):
+        log.exception("Błąd odczytu bazy przy sprawdzaniu stanu")
+        return JSONResponse(status_code=503, content={"status": "critical"})
+
+    now = time.time()
+    statuses = {}
+    for key, sensor in config.sensors.items():
+        if not sensor.enabled:
+            statuses[key] = "disabled"
+            continue
+        row = measurements[key]
+        fresh = is_fresh(row["timestamp"], now, config.measurement.stale_after_seconds)
+        if not fresh:
+            statuses[key] = "unavailable"
+        elif not all(metric in row for metric in DRIVERS[sensor.type].metrics):
+            statuses[key] = "partial"
+        else:
+            statuses[key] = "ok"
+
+    active = [status for status in statuses.values() if status != "disabled"]
+    if active and all(status == "ok" for status in active):
+        status = "ok"
+    elif any(status in ("ok", "partial") for status in active):
+        status = "partial"
+    else:
+        status = "no_data"
+    return dict(status=status, sensors=statuses)
+
+
+def legacy_rows(db, registered):
+    return [
+        latest(db, registered.get((channel.sensor_id, channel.metric)))
+        for channel in LEGACY_CHANNELS
+    ]
+
+
+@router.get("/station/latest")
+def station_latest(config: Settings):
+    with closing(connect(config)) as db:
+        db.execute("BEGIN")
+        return legacy_rows(db, channels(db, config.device.id))
+
+
+def legacy_history(config, legacy, hours, since, margin=0):
+    with closing(connect(config)) as db:
+        registered = channels(db, config.device.id)
+        channel = registered.get((legacy.sensor_id, legacy.metric))
+        return history(db, channel, hours, since, margin)
+
+
+@router.get("/station/history")
+def station_history(config: Settings, channel: int = Query(..., ge=2, le=6),
+                    hours: int = Query(1, ge=1, le=168), since: int = Query(0, ge=0)):
+    return legacy_history(config, LEGACY_CHANNELS[channel - 1], hours, since, margin=4)
+
+
+@router.get("/dashboard-minutes")
+def minutes(config: Settings, hours: int = Query(1, ge=1, le=168), since: int = Query(0, ge=0)):
+    return legacy_history(config, LEGACY_CHANNELS[0], hours, since)
+
+
+@router.get("/station/summary")
+def summary(config: Settings):
+    with closing(connect(config)) as db:
+        db.execute("BEGIN")
+        registered = channels(db, config.device.id)
+        rows = legacy_rows(db, registered)
+        measurements = read_measurements(config, db, registered)
+        values = calculate(config, db, registered, measurements, time.time())
+    return dict(rows=rows, dew=values["dew_point"], absolute=values["absolute_humidity"], slope=values["pressure_trend"])
+
+
+def create_app(config=None):
+    @asynccontextmanager
+    async def lifespan(app):
+        settings = config if config is not None else load_config()
+        if not settings.api.enabled:
+            raise RuntimeError("API jest wyłączone w konfiguracji")
+        app.state.config = settings
+        yield
+
+    app = FastAPI(title="IoT Home Sensors", version="4.0", lifespan=lifespan)
+    app.include_router(router)
+
+    if (APP_DIR / "legacy_v3.py").is_file():
+        from legacy_v3 import app as previous
+
+        paths = {route.path for route in app.routes}
+        app.router.routes.extend(route for route in previous.routes if route.path not in paths)
+    return app
+
+
+def main():
+    config = load_config()
+    if config.api.enabled:
+        import uvicorn
+
+        uvicorn.run(create_app(config), host=config.api.host, port=config.api.port,
+                    workers=1, log_level=config.logging.level.lower())
+
+
+if __name__ == "__main__":
+    main()
+else:
+    app = create_app()

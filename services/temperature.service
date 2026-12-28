@@ -1,16 +1,17 @@
 [Unit]
-Description=IoT home sensors API and dashboard
-After=network.target
+Description=IoT home sensors recorder
 
 [Service]
 Type=exec
 User=admin
+SupplementaryGroups=i2c
 WorkingDirectory=/opt/IoT_home_sensors
 EnvironmentFile=-/etc/iot-sensors.env
 StateDirectory=iot-sensors
 StateDirectoryMode=0750
 UMask=0027
-ExecStart=/usr/bin/python3 -m uvicorn api:app --host 0.0.0.0 --port 8000 --workers 1
+ExecCondition=/usr/bin/python3 /opt/IoT_home_sensors/config.py --service-enabled temperature.service
+ExecStart=/usr/bin/python3 -u /opt/IoT_home_sensors/main.py
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=true
