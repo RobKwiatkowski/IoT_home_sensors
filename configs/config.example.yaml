@@ -44,6 +44,10 @@ dashboard:
 
 calculations:
   dew_point: {enabled: true}
+  dew_point_margin:
+    warning_below_c: 5.0
+    alarm_below_c: 2.0
+    hysteresis_c: 0.5
   absolute_humidity: {enabled: true}
   pressure_trend: {enabled: true, window_hours: 6}
 

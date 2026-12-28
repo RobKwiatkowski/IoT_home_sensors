@@ -78,6 +78,8 @@ class ConfigTests(unittest.TestCase):
         wrong("display", "width", 64)
         wrong("display", "width", 128.0)
         wrong("dashboard", "history", [{"hours": 1, "window_minutes": 1}] * 2)
+        wrong("calculations", "dew_point_margin", {"warning_below_c": 2, "alarm_below_c": 3})
+        wrong("calculations", "dew_point_margin", {"hysteresis_c": -0.5})
 
     def test_two_instances_and_address_conflicts(self):
         """Allow two instances on different buses and reject address collisions on one bus."""

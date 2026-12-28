@@ -194,6 +194,7 @@ Walidator odrzuca zduplikowane klucze i nieznane pola.
 | dashboard.enabled, refresh_seconds | true, 30 (1–86400 s). Dashboard wymaga aktywnego API. |
 | dashboard.history | Lista z parami hours/window_minutes. Domyślnie 1/1, 6/1, 12/1, 24/5, 48/5, 168/30. Zakres hours to 1–168, a window_minutes to 1–60. Zakresy godzin na liście muszą być unikalne. |
 | calculations.dew_point.enabled, calculations.absolute_humidity.enabled | false. Oba wymagają źródeł temperature i humidity. |
+| calculations.dew_point_margin.warning_below_c, alarm_below_c, hysteresis_c | 5,0°C, 2,0°C, 0,5°C. Margines jest dostępny przy włączonym punkcie rosy. Próg alarmu jest niższy od progu ostrzeżenia, a histereza jest nieujemna. |
 | calculations.pressure_trend.enabled, window_hours | false, 6 (1–168 h). Trend wymaga źródła pressure. |
 | display.enabled, driver, bus, address | false, ssd1306, 3, 0x3C. OLED wymaga włączonego API. |
 | display.width, height, refresh_seconds | 128, 64, 10 (1–86400 s). Układ B obsługuje ekran 128×64. Wiersze korzystają ze źródeł temperature, humidity i pressure. |
@@ -332,6 +333,21 @@ Różnice względem głównej temperatury są liczone dla pomiarów z tego sameg
 Obliczenia wilgotności używają wzoru Magnusa i aktualnych danych z tego samego
 cyklu. Trend ciśnienia to regresja liniowa średnich z minut. Dla 6 h wymaga
 co najmniej 324 minut z danymi i rozpiętości 354 min.
+
+Margines do punktu rosy to temperatura powietrza minus punkt rosy, wyświetlana
+z dokładnością do 0,1°C. API zwraca go w polu calculated.dew_point_margin.
+Pole calculated.dew_point_margin_status ma wartości normal (od 5°C), warning
+(od 2°C do poniżej 5°C) lub alarm (poniżej 2°C), przy domyślnych progach
+i bez wcześniejszego ostrzeżenia. Przy spadku marginesu sygnalizacja działa od
+razu. Po alarmie margines musi wzrosnąć do co najmniej 2,5°C, a powrót ze
+stanu ostrzeżenia lub alarmu do normalnego wymaga co najmniej 5,5°C.
+Ocena progów używa wartości przed zaokrągleniem.
+
+Stan histerezy jest wspólny dla klientów API i aktualizowany przy pobraniu
+najnowszych pomiarów. Jest przechowywany w pamięci do restartu API. Brak lub
+nieaktualność danych daje null w obu polach i wstrzymuje zmianę stanu.
+Wartości pochodne i stan sygnalizacji nie są zapisywane w SQLite.
+
 API nadal dołącza dodatkowe trasy z opcjonalnego, lokalnego legacy_v3.py
 obok api.py, jeśli ich ścieżki są wolne. Kopię tego modułu trzymaj poza repozytorium.
 

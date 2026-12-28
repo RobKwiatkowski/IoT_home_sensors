@@ -25,6 +25,7 @@ section small{font-size:13px}
 section>aside,#diff{display:flex;align-items:center;justify-content:space-around;flex-wrap:wrap;gap:10px}
 section>aside{grid-column:1/-1;border-top:1px solid #648083;padding-top:16px}
 aside b{font-size:21px;margin-left:10px}
+.margin-status{display:block;color:#b1d6d5;font-size:12px}
 #diff{background:#eff4f4;padding:12px;border-radius:10px;margin:12px 0;font-size:14px}
 #diff[hidden]{display:none}
 #tabs,#legend{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px}
@@ -88,6 +89,7 @@ const palette=['#008475','#c65d13','#6252bd','#2567bb','#aa6500']
 const rangeLabels={48:'2 dni',168:'7 dni'}
 let config, timeFormat, fullFormat, dayTimeFormat, mode, hours, primaryTemperature, trendLabel
 let current={}, summary={}, online=false, reading=false, refreshTimer
+let marginStatus
 const active=()=> (groups[mode]||[]).filter(id=>!hidden.has(id))
 const data=id=>current[seriesById[id].sensor] || {}
 const fresh=row=>{
@@ -167,6 +169,14 @@ function initialize(metadata){
   derived.append(wrapper)
   calculated.set(key,{number,unit})
  }
+ if(config.calculations.dew_point.enabled){
+  const wrapper=element('span','Margines do punktu rosy'), number=element('b','—')
+  marginStatus=element('small','Brak danych')
+  marginStatus.className='margin-status'
+  wrapper.append(number,marginStatus)
+  derived.append(wrapper)
+  calculated.set('dew_point_margin',{number,unit:'°C'})
+ }
  if(calculated.size)cards.append(derived)
  cards.hidden=!index
  mode=Object.keys(groups)[0]
@@ -193,6 +203,15 @@ function cards(){
  for(const [id,node] of values)node.textContent=valid(id)?fmt(measurement(id)):'—'
  for(const [key,{number,unit}] of calculated){
   number.textContent=online&&summary[key]!=null?fmt(summary[key])+' '+unit:'—'
+ }
+ if(marginStatus){
+  const labels={
+   normal:'🟢 Normalny',
+   warning:'🟡 Podwyższone ryzyko kondensacji',
+   alarm:'🔴 Wysokie ryzyko kondensacji'
+  }
+  marginStatus.textContent=online&&summary.dew_point_margin!=null
+   ?labels[summary.dew_point_margin_status]||'Brak danych':'Brak danych'
  }
  if(trendLabel){
   const window=config.calculations.pressure_trend.window_hours+' h'

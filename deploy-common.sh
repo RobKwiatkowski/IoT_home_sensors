@@ -4,6 +4,21 @@ repo=/opt/IoT_home_sensors
 units=(temperature.service temperature-api.service temperature-display.service)
 oled=temperature-display.service
 
+# Report the start and elapsed time of each stage when the upgrade script enables it.
+stage_start() {
+  if [[ ${report_stages:-false} == true ]]; then
+    stage_name=$1
+    stage_started=$SECONDS
+    printf '[Start] %s\n' "$stage_name" >&2
+  fi
+}
+
+stage_done() {
+  if [[ ${report_stages:-false} == true ]]; then
+    printf '[%s] %s (%d s)\n' "${1:-OK}" "$stage_name" "$((SECONDS - stage_started))" >&2
+  fi
+}
+
 # Run a command as the service user with the same environment and state directory.
 as_service() {
   sudo systemd-run --quiet --wait --pipe --collect \
@@ -63,6 +78,10 @@ recover() {
   trap - EXIT
   trap '' HUP INT TERM
   (( status != 0 )) || return
+  if [[ ${report_stages:-false} == true ]]; then
+    printf '[Błąd] %s (%d s, kod %d)\n' "$stage_name" "$((SECONDS - stage_started))" "$status" >&2
+    stage_start "Przywracanie poprzedniej wersji i usług"
+  fi
   echo "Wdrożenie przerwane. Przywracam stan sprzed wdrożenia." >&2
   stop_units || ok=false
   if [[ "$(git rev-parse HEAD)" != "$previous" ]]; then
@@ -99,6 +118,7 @@ recover() {
     fi
   done
   if [[ "$ok" == true ]]; then
+    stage_done
     echo "Przywrócono commit $previous i poprzednie usługi." >&2
   else
     echo "Rollback niepełny. Sprawdź usługi i kopię w $backup_dir." >&2
@@ -108,12 +128,16 @@ recover() {
 
 # Save recovery information and arm the rollback handler before stopping services.
 begin_changes() {
+  stage_start "Zapis poprzedniego commita i jednostek systemd"
   snapshot
+  stage_done
   trap 'recover "$?"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  stage_start "Zatrzymanie usług"
   stop_units
+  stage_done
 }
 
 # Create a verified SQLite snapshot before migration. Allow a missing database only on a fresh install.
@@ -135,6 +159,7 @@ if source.exists() or argv[1] == "--existing":
 # Install unit files, apply the YAML service selection and check that the deployment is ready.
 apply_services() {
   local enabled unit target cutoff
+  stage_start "Instalacja jednostek i przeładowanie systemd"
   enabled=$(as_service /usr/bin/python3 config.py --enabled-services)
   for unit in "${units[@]}"; do
     target="/etc/systemd/system/$unit"
@@ -152,20 +177,30 @@ apply_services() {
     sudo install -m 0644 "$repo/services/$unit" "$target"
   done
   sudo systemctl daemon-reload
+  stage_done
   cutoff=$(date +%s)
   for unit in "${units[@]}"; do
     if [[ $'\n'"$enabled"$'\n' == *$'\n'"$unit"$'\n'* ]]; then
+      stage_start "Włączenie i uruchomienie $unit"
       # An OLED failure is reported separately from the recorder and API.
       if [[ "$unit" == "$oled" ]]; then
-        sudo systemctl enable --now "$unit" || echo "Sprawdź start opcjonalnej usługi $unit." >&2
+        if ! sudo systemctl enable --now "$unit"; then
+          echo "Sprawdź start opcjonalnej usługi $unit." >&2
+          stage_done "Ostrzeżenie"
+          continue
+        fi
       else
         sudo systemctl enable --now "$unit"
       fi
+      stage_done
     elif [[ ! -L "/etc/systemd/system/$unit" ]]; then
+      stage_start "Wyłączenie $unit"
       sudo systemctl disable "$unit"
       sudo systemctl --runtime disable "$unit"
+      stage_done
     fi
   done
+  stage_start "Test końcowy SQLite, API i stanu usług"
   as_service /usr/bin/python3 deployment_check.py --since "$cutoff"
   for unit in "${units[@]}"; do
     if [[ $'\n'"$enabled"$'\n' == *$'\n'"$unit"$'\n'* ]]; then
@@ -176,7 +211,7 @@ apply_services() {
       fi
     fi
   done
-  :
+  stage_done
 }
 
 # Disarm rollback after the deployment checks pass.

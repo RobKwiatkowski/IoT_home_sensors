@@ -2,11 +2,32 @@ from contextlib import closing
 import sqlite3
 import unittest
 
-from calculations import derived, trend
+from calculations import condensation_status, derived, trend
+from config import DewPointMargin
 from database import Channel, iso_seconds
 
 
 class CalculationsTests(unittest.TestCase):
+    def test_condensation_thresholds_and_hysteresis(self):
+        """Check exact thresholds and the recovery bands for warning and alarm."""
+        settings = DewPointMargin()
+        for margin, previous, expected in (
+            (None, "alarm", None),
+            (5.0, None, "normal"),
+            (4.99, "normal", "warning"),
+            (2.0, "warning", "warning"),
+            (1.99, "warning", "alarm"),
+            (2.49, "alarm", "alarm"),
+            (2.5, "alarm", "warning"),
+            (5.49, "warning", "warning"),
+            (5.5, "warning", "normal"),
+        ):
+            with self.subTest(margin=margin, previous=previous):
+                self.assertEqual(condensation_status(margin, previous, settings), expected)
+        custom = DewPointMargin(warning_below_c=6, alarm_below_c=3, hysteresis_c=1)
+        self.assertEqual(condensation_status(3.9, "alarm", custom), "alarm")
+        self.assertEqual(condensation_status(4.0, "alarm", custom), "warning")
+
     def test_humidity(self):
         """Check the Magnus calculation and zero or invalid humidity inputs."""
         dew, absolute = derived(22.5, 48.3)

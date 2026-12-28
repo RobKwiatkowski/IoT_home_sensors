@@ -51,7 +51,9 @@ async function start(sensors, sources, measurements) {
     async fetch(url) {
       requests.push(url)
       const json = url === '/api/v1/device' ? metadata
-        : url.endsWith('/latest') ? {measurements, calculated: {dew_point: 11}}
+        : url.endsWith('/latest') ? {measurements, calculated: {
+          dew_point: 11, dew_point_margin: 11.46, dew_point_margin_status: 'normal'
+        }}
         : {start: 0, end: Math.floor(Date.now() / 60_000), rows: []}
       return {ok: true, json: async () => json}
     }
@@ -76,6 +78,15 @@ async function main() {
   assert.match(minimal.elements.get('#sensor-status').textContent, /Wyłączone: Światło/)
   assert.match(minimal.elements.get('#state').textContent, /Pomiary aktualne/)
   assert.equal(minimal.elements.get('#diff').hidden, true)
+  assert.equal(vm.runInContext("calculated.get('dew_point_margin').number.textContent", minimal.context), '11,5 °C')
+  assert.equal(vm.runInContext('marginStatus.textContent', minimal.context), '🟢 Normalny')
+  vm.runInContext("summary.dew_point_margin=2.2;summary.dew_point_margin_status='alarm';cards()", minimal.context)
+  assert.equal(vm.runInContext('marginStatus.textContent', minimal.context), '🔴 Wysokie ryzyko kondensacji')
+  vm.runInContext("summary.dew_point_margin=2.7;summary.dew_point_margin_status='warning';cards()", minimal.context)
+  assert.equal(vm.runInContext('marginStatus.textContent', minimal.context), '🟡 Podwyższone ryzyko kondensacji')
+  vm.runInContext('summary.dew_point_margin=null;summary.dew_point_margin_status=null;cards()', minimal.context)
+  assert.equal(vm.runInContext("calculated.get('dew_point_margin').number.textContent", minimal.context), '—')
+  assert.equal(vm.runInContext('marginStatus.textContent', minimal.context), 'Brak danych')
   assert.ok(minimal.requests.some(url => url.includes('sensor=pokoj&metric=temperature&hours=6&since=0')))
   assert.ok(!minimal.requests.some(url => url.includes('swiatlo')))
 

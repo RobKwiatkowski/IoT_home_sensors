@@ -69,6 +69,8 @@ class APITests(unittest.TestCase):
             new = client.get("/api/v1/measurements/latest").json()
             self.assertEqual(new["measurements"]["aht20"]["temperature"], 22.5)
             self.assertAlmostEqual(new["calculated"]["dew_point"], 11.02, places=1)
+            self.assertAlmostEqual(new["calculated"]["dew_point_margin"], 22.5 - new["calculated"]["dew_point"])
+            self.assertEqual(new["calculated"]["dew_point_margin_status"], "normal")
             self.assertAlmostEqual(new["calculated"]["pressure_trend"], 0.4)
             self.assertEqual(client.get("/api/v1/health").json()["status"], "partial")
             path = "/api/v1/measurements/history?sensor=bh1750&metric=illuminance"
@@ -110,13 +112,25 @@ class APITests(unittest.TestCase):
             self.assertEqual(client.get("/api/v1/health").json()["sensors"]["bmp280"], "unavailable")
             with patch("api.time.time", return_value=self.now + 100):
                 self.assertEqual(client.get("/api/v1/health").json()["status"], "no_data")
-                self.assertIsNone(client.get("/api/v1/measurements/latest").json()["calculated"]["dew_point"])
+                stale = client.get("/api/v1/measurements/latest").json()["calculated"]
+                self.assertIsNone(stale["dew_point"])
+                self.assertIsNone(stale["dew_point_margin"])
+                self.assertIsNone(stale["dew_point_margin_status"])
 
         opener = Mock()
         url_result = BytesIO(json.dumps(res).encode())
         opener.open.return_value = url_result
         self.assertEqual(readings(cfg, opener, self.now + 1), (10, 50, None))
         opener.open.assert_called_once_with("http://127.0.0.1:8000/api/v1/measurements/latest", timeout=5)
+
+    def test_latest_retains_condensation_alarm_across_requests(self):
+        """Verify server-side hysteresis with successive fresh readings."""
+        cfg = Config.model_validate(self.profile("minimal"))
+        with patch("api.time.time", return_value=self.now), TestClient(create_app(cfg)) as client:
+            for offset, humidity, expected in ((10, 98, "alarm"), (5, 88, "alarm"), (0, 80, "warning")):
+                self.prepare(cfg, [(offset, {"aht20": {"temperature": 22.5, "humidity": humidity}})])
+                current = client.get("/api/v1/measurements/latest").json()["calculated"]
+                self.assertEqual(current["dew_point_margin_status"], expected)
 
     def test_works_without_api(self):
         """Verify that deployment checks succeed without making HTTP requests when the API is off."""

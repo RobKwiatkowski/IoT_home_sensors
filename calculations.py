@@ -24,10 +24,27 @@ def trend(db, channel, now, hours):
     return linear_regression([(row[0] - first) / 60 for row in rows], [row[1] for row in rows]).slope
 
 
+def condensation_status(margin, previous, settings):
+    """Classify a dew point margin, adding hysteresis only when risk decreases."""
+    if margin is None:
+        return None
+    alarm = settings.alarm_below_c
+    warning = settings.warning_below_c
+    if previous == "alarm":
+        alarm += settings.hysteresis_c
+    if previous in ("warning", "alarm"):
+        warning += settings.hysteresis_c
+    if margin < alarm:
+        return "alarm"
+    if margin < warning:
+        return "warning"
+    return "normal"
+
+
 def calculate(config, db, registered, measurements, now):
     """Calculate enabled metrics from fresh readings at the configured sources."""
     settings = config.calculations
-    result = dict(dew_point=None, absolute_humidity=None, pressure_trend=None)
+    result = dict(dew_point=None, dew_point_margin=None, absolute_humidity=None, pressure_trend=None)
     if settings.dew_point.enabled or settings.absolute_humidity.enabled:
         temperature = measurements.get(config.sources["temperature"], {})
         humidity = measurements.get(config.sources["humidity"], {})
@@ -38,6 +55,8 @@ def calculate(config, db, registered, measurements, now):
             dew, absolute = derived(temperature["temperature"], humidity["humidity"])
             if settings.dew_point.enabled:
                 result["dew_point"] = dew
+                if dew is not None:
+                    result["dew_point_margin"] = temperature["temperature"] - dew
             if settings.absolute_humidity.enabled:
                 result["absolute_humidity"] = absolute
     if settings.pressure_trend.enabled:

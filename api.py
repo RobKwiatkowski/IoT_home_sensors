@@ -3,12 +3,13 @@ import logging
 import sqlite3
 import time
 from contextlib import asynccontextmanager, closing
+from threading import Lock
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from calculations import calculate
+from calculations import calculate, condensation_status
 from config import APP_DIR, Config, load_config
 from database import (
     LEGACY_CHANNELS, channels, configured_metrics, connect, is_fresh, latest, minute_rows, timestamp,
@@ -77,13 +78,21 @@ def device(config: Settings):
 
 
 @router.get("/api/v1/measurements/latest")
-def measurements_latest(config: Settings):
+def measurements_latest(request: Request, config: Settings):
     """Read current measurements and derived values in one database snapshot."""
-    with closing(connect(config)) as db:
-        db.execute("BEGIN")
-        registered = channels(db, config.device.id)
-        measurements = read_measurements(config, db, registered)
-        calculated = calculate(config, db, registered, measurements, time.time())
+    state = request.app.state
+    # Read and classify in order so overlapping requests cannot rewind the hysteresis state.
+    with state.dew_margin_lock:
+        with closing(connect(config)) as db:
+            db.execute("BEGIN")
+            registered = channels(db, config.device.id)
+            measurements = read_measurements(config, db, registered)
+            calculated = calculate(config, db, registered, measurements, time.time())
+        status = condensation_status(calculated["dew_point_margin"], state.condensation_status,
+                                     config.calculations.dew_point_margin)
+        if status is not None:
+            state.condensation_status = status
+        calculated["dew_point_margin_status"] = status
     return dict(device_id=config.device.id, measurements=measurements, calculated=calculated)
 
 
@@ -208,6 +217,8 @@ def create_app(config=None):
         if not settings.api.enabled:
             raise RuntimeError("API jest wyłączone w konfiguracji")
         app.state.config = settings
+        app.state.dew_margin_lock = Lock()
+        app.state.condensation_status = None
         yield
 
     app = FastAPI(title="IoT Home Sensors", version="4.0", lifespan=lifespan)

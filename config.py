@@ -163,8 +163,22 @@ class PressureTrend(Calculation):
     window_hours: Hours = 6
 
 
+class DewPointMargin(Section):
+    warning_below_c: float = Field(default=5.0, gt=0, allow_inf_nan=False)
+    alarm_below_c: float = Field(default=2.0, ge=0, allow_inf_nan=False)
+    hysteresis_c: float = Field(default=0.5, ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_thresholds(self):
+        """Require the alarm threshold to be lower than the warning threshold."""
+        if self.alarm_below_c >= self.warning_below_c:
+            raise ValueError("alarm_below_c musi być mniejsze od warning_below_c")
+        return self
+
+
 class Calculations(Section):
     dew_point: Calculation = Field(default_factory=Calculation)
+    dew_point_margin: DewPointMargin = Field(default_factory=DewPointMargin)
     absolute_humidity: Calculation = Field(default_factory=Calculation)
     pressure_trend: PressureTrend = Field(default_factory=PressureTrend)
 
