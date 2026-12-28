@@ -5,14 +5,42 @@ from pathlib import Path
 import sqlite3
 
 from config import load_config
-from database import LEGACY_CHANNELS, LEGACY_DEVICE, configured_metrics, connect, storage_sensor
+from database import LEGACY_CHANNELS, LEGACY_DEVICE, channels, configured_metrics, connect, storage_sensor
 from sensors.registry import UNITS
+
+# Keep version zero for the existing layout. Increment it when adding a schema or data migration.
+SCHEMA_VERSION = 0
+
+
+def needs_upgrade(db, config):
+    """Check for a pending migration or missing configured channels without writing to SQLite."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(f"Baza ma nowszą wersję schematu: {version}")
+    if version < SCHEMA_VERSION:
+        return True
+
+    required = {
+        ("table", "measurements"), ("table", "sensor_channels"), ("table", "sensor_values"),
+        ("index", "idx_measurements_timestamp"), ("view", "all_measurements"),
+    }
+    if not required <= set(db.execute("SELECT type, name FROM sqlite_master")):
+        return True
+
+    registered = channels(db, config.device.id)
+    if not set(configured_metrics(config)) <= registered.keys():
+        return True
+    if db.execute("SELECT 1 FROM measurements LIMIT 1").fetchone():
+        return ("lm75a", "temperature") not in channels(db, LEGACY_DEVICE)
+    return False
 
 
 def upgrade(db, config):
     """Create missing schema objects and register active channels in a single transaction."""
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if db.execute("PRAGMA user_version").fetchone()[0] > SCHEMA_VERSION:
+            raise RuntimeError("Baza ma nowszą wersję schematu")
         db.execute("""CREATE TABLE IF NOT EXISTS measurements(
             id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, temperature REAL NOT NULL)""")
         db.execute("CREATE INDEX IF NOT EXISTS idx_measurements_timestamp ON measurements(timestamp)")
@@ -54,6 +82,7 @@ def upgrade(db, config):
                     SELECT 1 FROM sensor_channels WHERE device_id=? AND sensor=? AND metric=?
                 )""", (reserved, *key, UNITS[metric], *key))
         db.execute("SELECT timestamp, device_id, sensor, metric, value, unit FROM all_measurements LIMIT 0")
+        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 def copy_database(source, destination):
@@ -79,9 +108,13 @@ def cli():
     action.add_argument("--backup", type=Path, metavar="PLIK")
     action.add_argument("--import-from", type=Path, metavar="PLIK")
     action.add_argument("--existing", action="store_true", help="Wymagaj istniejącej bazy")
+    action.add_argument("--needs-upgrade", action="store_true", help="Sprawdź, czy baza wymaga migracji")
     args = parser.parse_args()
     config = load_config(args.config)
-    if args.backup is not None:
+    if args.needs_upgrade:
+        with closing(connect(config)) as db:
+            print("yes" if needs_upgrade(db, config) else "no")
+    elif args.backup is not None:
         copy_database(config.storage.path, args.backup)
     elif args.import_from is not None:
         copy_database(args.import_from, config.storage.path)

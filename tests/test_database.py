@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from config import Config, load_config
 from database import LEGACY_CHANNELS, channels, connect, iso_seconds, save
-from schema import cli, upgrade
+from schema import cli, needs_upgrade, upgrade
 from tests.test_config import CONFIGS
 
 
@@ -115,3 +115,19 @@ class DatabaseTests(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError):
             connect(self.config)
         self.assertFalse(self.config.storage.path.exists())
+
+    def test_check_detects_pending_schema_and_channel_changes(self):
+        """Check that the deployment probe detects pending work without writing to SQLite."""
+        with closing(connect(self.config, "rwc")) as db:
+            self.assertTrue(needs_upgrade(db, self.config))
+            upgrade(db, self.config)
+        with closing(connect(self.config)) as db:
+            self.assertFalse(needs_upgrade(db, self.config))
+            with patch("schema.SCHEMA_VERSION", 1):
+                self.assertTrue(needs_upgrade(db, self.config))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (0,))
+        with closing(connect(self.config, "rw")) as db, db:
+            db.execute("DELETE FROM sensor_channels WHERE id=6")
+        with closing(connect(self.config)) as db:
+            self.assertTrue(needs_upgrade(db, self.config))
+            self.assertNotIn(("bh1750", "illuminance"), channels(db, self.config.device.id))

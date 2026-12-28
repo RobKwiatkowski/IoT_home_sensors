@@ -258,9 +258,13 @@ Dashboard jest trasą / obsługiwaną przez API, gdy dashboard.enabled jest
 włączone. Po zmianie lokalnego YAML uruchom bash apply-config.sh. Do aktualizacji
 kodu uruchom bash upgrade.sh z czystego checkoutu i gałęzi śledzącej upstream.
 
-Oba skrypty korzystają ze wspólnej blokady, zapisują kopię jednostek i bazy,
-migrują SQLite oraz instalują definicje usług. Upgrade pobiera kod przez
-git pull --ff-only i waliduje YAML również po przełączeniu wersji.
+Oba skrypty korzystają ze wspólnej blokady, zapisują kopię jednostek i instalują
+definicje usług. Upgrade pobiera kod przez git pull --ff-only, waliduje YAML
+nową wersją i sprawdza aktualny stan SQLite bez zapisu. Tworzy kopię bazy
+dopiero wtedy, gdy potrzebna jest migracja lub brakuje kanałów pomiarowych.
+Aktualizacja samego kodu lub dashboardu przy aktualnej bazie pomija kopię
+i migrację. Apply-config wykonuje kopię istniejącej bazy przed zastosowaniem
+konfiguracji.
 Test końcowy sprawdza nowy zapis co najmniej jednego aktywnego czujnika
 i odpowiedzi włączonego API. Usterkę OLED skrypt zgłasza osobno.
 Skrypty pozostawiają lokalny YAML na dysku.
@@ -283,6 +287,10 @@ przy starcie systemu i uruchom jednostki oznaczone plikami *.active.
 Przed następnym upgrade.sh przełącz się z odłączonego HEAD na gałąź z upstreamem.
 
 ### Backup i historia
+
+Przy dodawaniu migracji schematu lub danych zwiększ SCHEMA_VERSION w schema.py.
+Upgrade porównuje tę wartość z PRAGMA user_version w SQLite. Po udanej
+migracji wersja jest zapisywana w tej samej transakcji co zmiany w bazie.
 
 Ręczny backup jako admin, przy aktywnych lub zatrzymanych usługach:
 
