@@ -84,6 +84,14 @@ recover() {
   fi
   echo "Wdrożenie przerwane. Przywracam stan sprzed wdrożenia." >&2
   stop_units || ok=false
+  # The previous code needs the old database layout before it can start again.
+  if [[ -n "${migration_backup:-}" ]]; then
+    if [[ "$ok" == false ]] ||
+       ! as_service /usr/bin/python3 schema.py --rollback-from "$migration_backup"; then
+      echo "Nie przywrócono schematu SQLite. Sprawdź kopię w $backup_dir przed uruchomieniem usług." >&2
+      exit "$status"
+    fi
+  fi
   if [[ "$(git rev-parse HEAD)" != "$previous" ]]; then
     if [[ "$(git symbolic-ref --quiet HEAD || true)" == "$previous_branch" ]]; then
       git reset --keep "$previous" || ok=false

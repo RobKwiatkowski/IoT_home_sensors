@@ -4,7 +4,7 @@ import unittest
 
 from calculations import condensation_status, derived, trend
 from config import DewPointMargin
-from database import Channel, iso_seconds
+from database import iso_seconds
 
 
 class CalculationsTests(unittest.TestCase):
@@ -42,6 +42,6 @@ class CalculationsTests(unittest.TestCase):
             now = 86400
             rows = [(17, iso_seconds(now - i * 60), 1000 - i / 150) for i in range(61)]
             db.executemany("INSERT INTO sensor_values VALUES (?, ?, ?)", rows)
-            self.assertIsNone(trend(db, Channel(17), now, 6))
-            self.assertIsNone(trend(db, Channel(1), now, 1))
-            self.assertAlmostEqual(trend(db, Channel(17), now, 1), 0.4)
+            self.assertIsNone(trend(db, 17, now, 6))
+            self.assertIsNone(trend(db, 1, now, 1))
+            self.assertAlmostEqual(trend(db, 17, now, 1), 0.4)

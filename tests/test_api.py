@@ -68,6 +68,9 @@ class APITests(unittest.TestCase):
 
             new = client.get("/api/v1/measurements/latest").json()
             self.assertEqual(new["measurements"]["aht20"]["temperature"], 22.5)
+            self.assertEqual(new["measurements"]["lm75a"]["temperature"], 21)
+            lm75a = client.get("/api/v1/measurements/history?sensor=lm75a&metric=temperature").json()
+            self.assertEqual(lm75a["rows"], client.get("/dashboard-minutes").json()["rows"])
             self.assertAlmostEqual(new["calculated"]["dew_point"], 11.02, places=1)
             self.assertAlmostEqual(new["calculated"]["dew_point_margin"], 22.5 - new["calculated"]["dew_point"])
             self.assertEqual(new["calculated"]["dew_point_margin_status"], "normal")

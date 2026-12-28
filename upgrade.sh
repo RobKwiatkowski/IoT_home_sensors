@@ -35,7 +35,8 @@ case "$migration" in
     backup_database --existing
     stage_done
     stage_start "Migracja SQLite"
-    as_service /usr/bin/python3 schema.py --existing
+    migration_backup="$backup_dir/temperature.db"
+    as_service /usr/bin/python3 schema.py --existing --migration-backup "$migration_backup"
     stage_done
     ;;
   no)

@@ -289,6 +289,34 @@ Przed następnym upgrade.sh przełącz się z odłączonego HEAD na gałąź z u
 
 ### Backup i historia
 
+Schemat 1 przechowuje wszystkie pomiary w sensor_values. Migracja przenosi
+historyczne temperatury LM75A do kanału 1, aktualizuje widok all_measurements
+i usuwa tabelę measurements w jednej transakcji. Gdy timestamp występuje
+kilka razy, pierwszeństwo ma wartość już w sensor_values, a wśród starych
+wierszy ten z najwyższym id. Oryginalne wiersze pozostają w kopii sprzed
+migracji. Dashboard, API i OLED wczytują pomiary ze wspólnej tabeli.
+
+#### Pierwsza aktualizacja ze schematu 0 do 1
+
+Uruchom nowy skrypt wdrożeniowy z kopii poza checkoutem, kiedy Pi ma jeszcze
+stary commit. Dzięki temu skrypt najpierw zatrzyma stare usługi i zrobi backup,
+a w razie błędu przywróci stary układ bazy przed cofnięciem kodu. Przy tym
+rollbacku nowe pomiary LM75A zapisane podczas wdrożenia wrócą do starej
+tabeli. Polecenia zakładają, że upstream zawiera już tę wersję.
+
+~~~bash
+cd /opt/IoT_home_sensors
+git fetch
+launcher=$(mktemp -d)
+git show '@{upstream}:upgrade.sh' > "$launcher/upgrade.sh"
+git show '@{upstream}:deploy-common.sh' > "$launcher/deploy-common.sh"
+bash "$launcher/upgrade.sh"
+~~~
+
+Kolejne aktualizacje wykonuj zwykłym bash upgrade.sh. Jeśli uruchomisz stary
+skrypt bezpośrednio przy pierwszym przejściu, migracja przerwie się przed
+zmianą bazy, ponieważ polecenie nie wskazuje kopii przez --migration-backup.
+
 Przy dodawaniu migracji schematu lub danych zwiększ SCHEMA_VERSION w schema.py.
 Upgrade porównuje tę wartość z PRAGMA user_version w SQLite. Po udanej
 migracji wersja jest zapisywana w tej samej transakcji co zmiany w bazie.
@@ -306,7 +334,7 @@ zatrzymaj wszystkie procesy korzystające z bazy i odłóż obok bieżący plik 
 jego pliki -wal i -shm, jeśli istnieją. Zaimportuj wybrany backup przez
 schema.py --import-from i zastosuj konfigurację przez apply-config.sh.
 
-Migracja zachowuje tabele, widok all_measurements i numery kanałów 1–6
+Migracja zachowuje format widoku all_measurements i numery kanałów 1–6
 (LM75A temperatura, AHT20 temperatura i wilgotność, BMP280 temperatura
 i ciśnienie, BH1750 światło). Nowe kanały mają klucz urządzenia, instancji
 i metryki. Zmiana pola name lub wyłączenie sensora zachowuje dane historyczne.

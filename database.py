@@ -29,12 +29,6 @@ LEGACY_CHANNELS = (
 )
 
 
-@dataclass(frozen=True)
-class Channel:
-    number: int
-    legacy_temperature: bool = False
-
-
 def storage_sensor(device_id, sensor_id, metric):
     """Translate standard legacy keys into the sensor names stored in SQLite."""
     if device_id == LEGACY_DEVICE:
@@ -61,7 +55,7 @@ def configured_metrics(config):
 def channels(db, device_id):
     """Map the current device's sensor and metric pairs to database channels."""
     return {
-        (sensor.lower(), metric): Channel(number, sensor == "LM75A" and device_id == LEGACY_DEVICE)
+        (sensor.lower(), metric): number
         for number, sensor, metric in db.execute(
             "SELECT id, sensor, metric FROM sensor_channels WHERE device_id=?", (device_id,)
         )
@@ -70,17 +64,12 @@ def channels(db, device_id):
 
 def save(db, registered, stamp, readings):
     """Write all valid readings from one cycle in a single transaction."""
-    previous_format = []
-    values = []
-    for sensor_id, measurement in readings.items():
-        for metric, value in measurement.items():
-            channel = registered[sensor_id, metric]
-            if channel.legacy_temperature:
-                previous_format.append((stamp, value))
-            else:
-                values.append((channel.number, stamp, value))
+    values = [
+        (registered[sensor_id, metric], stamp, value)
+        for sensor_id, measurement in readings.items()
+        for metric, value in measurement.items()
+    ]
     with db:
-        db.executemany("INSERT INTO measurements(timestamp, temperature) VALUES (?, ?)", previous_format)
         db.executemany("INSERT INTO sensor_values(channel_id, timestamp, value) VALUES (?, ?, ?)", values)
 
 
@@ -93,13 +82,9 @@ def latest(db, channel):
     """Fetch the most recent stored reading for a channel, if it exists."""
     if channel is None:
         return None
-    if channel.legacy_temperature:
-        return db.execute(
-            "SELECT timestamp, temperature FROM measurements ORDER BY id DESC LIMIT 1"
-        ).fetchone()
     return db.execute(
         "SELECT timestamp, value FROM sensor_values WHERE channel_id=? ORDER BY timestamp DESC LIMIT 1",
-        (channel.number,),
+        (channel,),
     ).fetchone()
 
 
@@ -109,16 +94,10 @@ def minute_rows(db, channel, first_second, end_second, *, inclusive=False):
         return []
     end_operator = "<=" if inclusive else "<"
     bounds = (iso_seconds(first_second), iso_seconds(end_second))
-    if channel.legacy_temperature:
-        sql = f"""SELECT unixepoch(timestamp)/60 AS m, avg(temperature), count(*),
-                         min(temperature), max(temperature)
-                  FROM measurements WHERE timestamp>=? AND timestamp{end_operator}?
-                  GROUP BY m ORDER BY m"""
-        return db.execute(sql, bounds).fetchall()
     sql = f"""SELECT unixepoch(timestamp)/60 AS m, avg(value), count(*), min(value), max(value)
               FROM sensor_values WHERE channel_id=? AND timestamp>=? AND timestamp{end_operator}?
               GROUP BY m ORDER BY m"""
-    return db.execute(sql, (channel.number, *bounds)).fetchall()
+    return db.execute(sql, (channel, *bounds)).fetchall()
 
 
 def timestamp(value):

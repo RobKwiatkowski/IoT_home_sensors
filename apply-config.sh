@@ -14,9 +14,9 @@ prepare_deploy
 begin_changes
 backup_database "$mode"
 if [[ "$mode" == --init ]]; then
-  as_service /usr/bin/python3 schema.py
+  as_service /usr/bin/python3 schema.py --migration-backup "$backup_dir/temperature.db"
 else
-  as_service /usr/bin/python3 schema.py --existing
+  as_service /usr/bin/python3 schema.py --existing --migration-backup "$backup_dir/temperature.db"
 fi
 apply_services
 finish_deploy
