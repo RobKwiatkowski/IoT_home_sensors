@@ -100,6 +100,39 @@ class APITests(unittest.TestCase):
             self.assertEqual(health["sensors"]["bh1750"], "disabled")
             self.assertEqual(client.get("/").status_code, 404)
             self.assertIsNone(client.get("/api/v1/measurements/latest").json()["calculated"]["pressure_trend"])
+
+    def test_raw_measurements_page_splits_channels_at_the_same_time(self):
+        cfg = Config.model_validate(self.profile("attic"))
+        start = iso_seconds(self.now - 10)
+        self.prepare(cfg, [
+            (20, {"aht20": {"temperature": 19}}),
+            (10, {"aht20": {"temperature": 20, "humidity": 50}}),
+            (0, {"bmp280": {"pressure": 1014}}),
+        ])
+        with closing(connect(cfg, "rw")) as db, db:
+            db.execute("INSERT INTO sensor_channels VALUES (70, 'other', 'aht20', 'temperature', '°C')")
+            db.execute("INSERT INTO sensor_values VALUES (70, ?, 99)", (start,))
+        endpoint = "/api/v1/measurements/raw"
+        with TestClient(create_app(cfg)) as client:
+            first = client.get(endpoint, params={"after_timestamp": start, "limit": 1})
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.json(), {
+                "device_id": "pizerow", "has_more": True,
+                "measurements": [{"channel_id": 2, "timestamp": start, "value": 20, "unit": "°C"}],
+            })
+            second = client.get(endpoint, params={"after_timestamp": start, "after_channel_id": 2})
+            self.assertEqual(second.json(), {
+                "device_id": "pizerow", "has_more": False,
+                "measurements": [
+                    {"channel_id": 3, "timestamp": start, "value": 50, "unit": "%"},
+                    {"channel_id": 5, "timestamp": iso_seconds(self.now), "value": 1014, "unit": "hPa"},
+                ],
+            })
+            self.assertEqual(client.get(endpoint, params={
+                "after_timestamp": iso_seconds(self.now).replace("+00:00", "Z"), "after_channel_id": 5,
+            }).json()["measurements"], [])
+            self.assertEqual(client.get(endpoint, params={"after_timestamp": "2027-13-01T10:00:00Z"}).status_code, 422)
+            self.assertEqual(client.get(endpoint, params={"after_timestamp": start, "limit": 1001}).status_code, 422)
             self.assertEqual(client.get("/api/v1/measurements/history?sensor=bh1750&metric=illuminance").json()["rows"], [])
 
     def test_attic_dynamic_sources_and_staleness(self):

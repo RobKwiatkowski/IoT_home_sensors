@@ -346,10 +346,35 @@ i metryki. Zmiana pola name lub wyłączenie sensora zachowuje dane historyczne.
 | GET /api/v1/device | Nazwa, lokalizacja, strefa, metryki i stan włączenia czujników oraz ustawienia widoku |
 | GET /api/v1/measurements/latest | Obiekt measurements według instancji oraz calculated z wynikami lub null |
 | GET /api/v1/measurements/history?sensor=aht20&metric=temperature&hours=24 | Historia zakończonych minut. Opcjonalne since w minutach Unix do pobierania przyrostowego. |
+| GET /api/v1/measurements/raw | Surowe próbki bieżącego urządzenia w kolejności rosnącej według czasu i numeru kanału. |
 | GET /api/v1/health | Status ok, partial, no_data lub critical (HTTP 503). Czujnik może mieć stan ok, partial, unavailable albo disabled. |
 | GET /station/latest, /station/summary | Zgodny format v4 z tablicą sześciu kanałów, mapowanych dla bieżącego urządzenia przez klucze lm75a, aht20, bmp280 i bh1750. |
 | GET /station/history?channel=6, /dashboard-minutes | Zgodna historia kanałów 2–6 oraz 1. |
 | /docs | Dokumentacja FastAPI |
+
+Endpoint surowych pomiarów przyjmuje wymagany parametr `after_timestamp`
+w ISO 8601 UTC (`Z` albo `+00:00`), opcjonalny `after_channel_id`
+(domyślnie 0) i `limit` z zakresu 1–1000 (domyślnie 1000). Para
+`(after_timestamp, after_channel_id)` jest wyłączną granicą strony.
+Po zapisaniu strony podaj czas i kanał jej ostatniej próbki w kolejnym żądaniu.
+`has_more` wskazuje, że w momencie odczytu była już dostępna następna strona.
+Przy pustej stronie zachowaj dotychczasową pozycję i odpytaj ponownie później.
+Przykładowa odpowiedź dla profilu Poddasza
+
+```json
+{
+  "device_id": "pizerow",
+  "has_more": false,
+  "measurements": [
+    {"channel_id": 2, "timestamp": "2027-01-01T10:15:20+00:00", "value": 21.7, "unit": "°C"},
+    {"channel_id": 3, "timestamp": "2027-01-01T10:15:20+00:00", "value": 54.2, "unit": "%"}
+  ]
+}
+```
+
+Wyniki zawierają oryginalny czas, wartość i jednostkę zapisane w SQLite.
+Utrzymuj zsynchronizowany zegar stacji. Po cofnięciu zegara próbka z czasem
+sprzed już przesłanej pozycji może zostać pominięta przez odczyt przyrostowy.
 
 Historia minutowa zawiera wiersze [minuta Unix, średnia, liczba próbek, minimum,
 maksimum]. Dashboard używa centrowanego wygładzania z symetrycznym

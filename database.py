@@ -88,6 +88,20 @@ def latest(db, channel):
     ).fetchone()
 
 
+def raw_rows(
+    db: sqlite3.Connection, device_id: str, after_timestamp: str, after_channel_id: int, limit: int,
+) -> list[tuple[int, str, float, str]]:
+    """Read a stable page ordered by timestamp and the channel within that timestamp."""
+    return db.execute(
+        """SELECT v.channel_id, v.timestamp, v.value, c.unit
+           FROM sensor_channels c JOIN sensor_values v ON v.channel_id = c.id
+           WHERE c.device_id = ? AND v.timestamp >= ?
+                 AND (v.timestamp > ? OR v.channel_id > ?)
+           ORDER BY v.timestamp, v.channel_id LIMIT ?""",
+        (device_id, after_timestamp, after_timestamp, after_channel_id, limit),
+    ).fetchall()
+
+
 def minute_rows(db, channel, first_second, end_second, *, inclusive=False):
     """Aggregate raw readings into minute averages, counts, minima and maxima."""
     if channel is None:

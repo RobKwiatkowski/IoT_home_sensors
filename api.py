@@ -3,6 +3,7 @@ import logging
 import sqlite3
 import time
 from contextlib import asynccontextmanager, closing
+from datetime import datetime, timezone
 from threading import Lock
 from typing import Annotated
 
@@ -12,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from calculations import calculate, condensation_status
 from config import APP_DIR, Config, load_config
 from database import (
-    LEGACY_CHANNELS, channels, configured_metrics, connect, is_fresh, latest, minute_rows, timestamp,
+    LEGACY_CHANNELS, channels, configured_metrics, connect, is_fresh, latest, minute_rows, raw_rows, timestamp,
 )
 from sensors.registry import DRIVERS
 
@@ -116,6 +117,36 @@ def measurements_history(config: Settings, sensor: str, metric: str,
             "device_id": config.device.id, "sensor": sensor, "metric": metric,
             **history(db, channel, hours, since),
         }
+
+
+@router.get("/api/v1/measurements/raw")
+def measurements_raw(
+    config: Settings,
+    after_timestamp: str = Query(
+        ..., pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|\+00:00)$",
+    ),
+    after_channel_id: int = Query(0, ge=0, le=2_147_483_647),
+    limit: int = Query(1000, ge=1, le=1000),
+) -> dict:
+    """Read raw samples after a UTC timestamp and channel cursor."""
+    try:
+        stamp = datetime.fromisoformat(after_timestamp.replace("Z", "+00:00")).astimezone(timezone.utc).isoformat()
+    except ValueError as error:
+        raise HTTPException(422, "Niepoprawny czas kursora UTC") from error
+    try:
+        with closing(connect(config)) as db:
+            rows = raw_rows(db, config.device.id, stamp, after_channel_id, limit + 1)
+    except sqlite3.Error as error:
+        log.exception("Błąd odczytu surowych pomiarów")
+        raise HTTPException(503, "Baza jest niedostępna") from error
+    return {
+        "device_id": config.device.id,
+        "has_more": len(rows) > limit,
+        "measurements": [
+            {"channel_id": channel, "timestamp": sampled_at, "value": value, "unit": unit}
+            for channel, sampled_at, value, unit in rows[:limit]
+        ],
+    }
 
 
 @router.get("/api/v1/health")
