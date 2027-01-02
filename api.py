@@ -13,7 +13,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from calculations import calculate, condensation_status
 from config import APP_DIR, Config, load_config
 from database import (
-    LEGACY_CHANNELS, channels, configured_metrics, connect, is_fresh, latest, minute_rows, raw_rows, timestamp,
+    LEGACY_CHANNELS, channel_catalog, channels, configured_metrics, connect, is_fresh, latest, minute_rows,
+    raw_rows, timestamp,
 )
 from sensors.registry import DRIVERS
 
@@ -76,6 +77,21 @@ def dashboard(config: Settings):
 def device(config: Settings):
     """Return device metadata and dashboard settings."""
     return device_metadata(config)
+
+
+@router.get("/api/v1/channels")
+def device_channels(config: Settings) -> dict:
+    """Return the raw channel catalog with stable IDs, including disabled channels."""
+    try:
+        with closing(connect(config)) as db:
+            catalog = channel_catalog(db, config)
+        registered = {(row["sensor_id"], row["metric"]) for row in catalog}
+        if not set(configured_metrics(config, include_disabled=True)) <= registered:
+            raise HTTPException(503, "Brak zarejestrowanych kanałów. Wykonaj migrację SQLite.")
+    except sqlite3.Error as error:
+        log.exception("Błąd odczytu katalogu kanałów")
+        raise HTTPException(503, "Baza jest niedostępna") from error
+    return {"device_id": config.device.id, "channels": catalog}
 
 
 @router.get("/api/v1/measurements/latest")

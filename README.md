@@ -344,6 +344,7 @@ i metryki. Zmiana pola name lub wyłączenie sensora zachowuje dane historyczne.
 | Trasa | Wynik |
 | --- | --- |
 | GET /api/v1/device | Nazwa, lokalizacja, strefa, metryki i stan włączenia czujników oraz ustawienia widoku |
+| GET /api/v1/channels | `device_id` oraz katalog z polami `channel_id`, `sensor_id`, `sensor_type`, `sensor_name`, `metric`, `unit` i `enabled`. |
 | GET /api/v1/measurements/latest | Obiekt measurements według instancji oraz calculated z wynikami lub null |
 | GET /api/v1/measurements/history?sensor=aht20&metric=temperature&hours=24 | Historia zakończonych minut. Opcjonalne since w minutach Unix do pobierania przyrostowego. |
 | GET /api/v1/measurements/raw | Surowe próbki bieżącego urządzenia w kolejności rosnącej według czasu i numeru kanału. |
@@ -351,6 +352,8 @@ i metryki. Zmiana pola name lub wyłączenie sensora zachowuje dane historyczne.
 | GET /station/latest, /station/summary | Zgodny format v4 z tablicą sześciu kanałów, mapowanych dla bieżącego urządzenia przez klucze lm75a, aht20, bmp280 i bh1750. |
 | GET /station/history?channel=6, /dashboard-minutes | Zgodna historia kanałów 2–6 oraz 1. |
 | /docs | Dokumentacja FastAPI |
+
+Katalog kanałów zwraca rzeczywiste identyfikatory SQLite, także dla wyłączonych czujników. Skrypt aktualizacji uzupełnia brakujące wpisy w `sensor_channels` bez zmiany wcześniejszych numerów i pomiarów.
 
 Endpoint surowych pomiarów przyjmuje wymagany parametr `after_timestamp`
 w ISO 8601 UTC (`Z` albo `+00:00`), opcjonalny `after_channel_id`

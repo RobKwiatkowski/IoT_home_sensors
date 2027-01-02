@@ -133,6 +133,24 @@ class APITests(unittest.TestCase):
             }).json()["measurements"], [])
             self.assertEqual(client.get(endpoint, params={"after_timestamp": "2027-13-01T10:00:00Z"}).status_code, 422)
             self.assertEqual(client.get(endpoint, params={"after_timestamp": start, "limit": 1001}).status_code, 422)
+
+    def test_channel_catalog_contains_registered_ids_and_disabled_sensor(self):
+        cfg = Config.model_validate(self.profile("attic"))
+        self.prepare(cfg, [])
+        with TestClient(create_app(cfg)) as client:
+            response = client.get("/api/v1/channels")
+            self.assertEqual(response.status_code, 200)
+            catalog = response.json()
+            self.assertEqual(catalog["device_id"], "pizerow")
+            rows = {row["channel_id"]: row for row in catalog["channels"]}
+            self.assertEqual(rows[2], {
+                "channel_id": 2, "sensor_id": "aht20", "sensor_type": "aht20", "sensor_name": "AHT20",
+                "metric": "temperature", "unit": "°C", "enabled": True,
+            })
+            self.assertEqual(rows[6], {
+                "channel_id": 6, "sensor_id": "bh1750", "sensor_type": "bh1750", "sensor_name": "BH1750",
+                "metric": "illuminance", "unit": "lx", "enabled": False,
+            })
             self.assertEqual(client.get("/api/v1/measurements/history?sensor=bh1750&metric=illuminance").json()["rows"], [])
 
     def test_attic_dynamic_sources_and_staleness(self):

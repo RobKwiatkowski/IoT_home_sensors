@@ -35,7 +35,7 @@ def needs_upgrade(db, config):
     if not required <= set(db.execute("SELECT type, name FROM sqlite_master")):
         return True
 
-    return not set(configured_metrics(config)) <= channels(db, config.device.id).keys()
+    return not set(configured_metrics(config, include_disabled=True)) <= channels(db, config.device.id).keys()
 
 
 def move_old_measurements(db):
@@ -61,7 +61,7 @@ def upgrade(db, config):
             channel_id INTEGER NOT NULL REFERENCES sensor_channels(id),
             timestamp TEXT NOT NULL, value REAL NOT NULL,
             PRIMARY KEY(channel_id,timestamp)) WITHOUT ROWID""")
-        wanted = set(configured_metrics(config))
+        wanted = set(configured_metrics(config, include_disabled=True))
         for legacy in LEGACY_CHANNELS:
             row = (legacy.number, LEGACY_DEVICE, legacy.sensor, legacy.metric, UNITS[legacy.metric])
             existing = db.execute(
@@ -70,8 +70,8 @@ def upgrade(db, config):
             ).fetchall()
             if existing and existing != [row]:
                 raise RuntimeError(f"Niezgodny historyczny kanał SQLite: {legacy.number}")
-            active_legacy = config.device.id == LEGACY_DEVICE and (legacy.sensor_id, legacy.metric) in wanted
-            if not existing and (active_legacy or (legacy == LM75A and old_values)):
+            configured_legacy = config.device.id == LEGACY_DEVICE and (legacy.sensor_id, legacy.metric) in wanted
+            if not existing and (configured_legacy or (legacy == LM75A and old_values)):
                 db.execute("INSERT INTO sensor_channels VALUES (?, ?, ?, ?, ?)", row)
 
         reserved = max(channel.number for channel in LEGACY_CHANNELS)

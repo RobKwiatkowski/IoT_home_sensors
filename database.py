@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import sqlite3
 
+from config import Config
 from sensors.registry import DRIVERS
 
 
@@ -45,9 +46,10 @@ def connect(config, mode="ro"):
     return db
 
 
-def configured_metrics(config):
-    """Yield every metric belonging to an enabled sensor instance."""
-    for sensor_id, sensor in config.active_sensors.items():
+def configured_metrics(config, *, include_disabled=False):
+    """Yield the configured sensor/metric pairs."""
+    sensors = config.sensors if include_disabled else config.active_sensors
+    for sensor_id, sensor in sensors.items():
         for metric in DRIVERS[sensor.type].metrics:
             yield sensor_id, metric
 
@@ -60,6 +62,27 @@ def channels(db, device_id):
             "SELECT id, sensor, metric FROM sensor_channels WHERE device_id=?", (device_id,)
         )
     }
+
+
+def channel_catalog(db: sqlite3.Connection, config: Config) -> list[dict]:
+    """Expose the actual SQLite IDs and the current sensor configuration."""
+    rows = db.execute(
+        "SELECT id, sensor, metric, unit FROM sensor_channels WHERE device_id=? ORDER BY id", (config.device.id,),
+    )
+    catalog = []
+    for channel_id, stored_sensor, metric, unit in rows:
+        sensor_id = stored_sensor.lower()
+        sensor = config.sensors.get(sensor_id)
+        catalog.append({
+            "channel_id": channel_id,
+            "sensor_id": sensor_id,
+            "sensor_type": sensor.type if sensor else None,
+            "sensor_name": sensor.name if sensor else stored_sensor,
+            "metric": metric,
+            "unit": unit,
+            "enabled": bool(sensor and sensor.enabled and metric in DRIVERS[sensor.type].metrics),
+        })
+    return catalog
 
 
 def save(db, registered, stamp, readings):
